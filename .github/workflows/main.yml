@@ -1,0 +1,32 @@
+name: Main Pipeline
+
+on:
+  push:
+    branches:
+      - my-main
+  workflow_dispatch:
+
+concurrency:
+  group: main-pipeline
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  packages: write
+  pull-requests: read
+
+jobs:
+  build:
+    uses: FroeFam/ci-pipeline/.github/workflows/build-test.yml@v1
+    with:
+      language: java
+      java-version: '21'
+    secrets: inherit
+
+  release:
+    needs: build
+    uses: FroeFam/ci-pipeline/.github/workflows/release.yml@v1
+    with:
+      registry: ghcr
+      images: '[{"name":"enphasecollector","dockerfile":"Dockerfile","context":".","platforms":["linux/amd64","linux/arm64"],"title":"EnphaseCollector","build-args":["RELEASE=prod"]}]'
+    secrets: inherit
