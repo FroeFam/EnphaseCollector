@@ -1,0 +1,45 @@
+version: 2
+updates:
+  - package-ecosystem: maven
+    directory: /
+    schedule:
+      interval: weekly
+    target-branch: my-main
+    groups:
+      maven-non-major:
+        update-types:
+          - minor
+          - patch
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    target-branch: my-main
+    groups:
+      docker-non-major:
+        update-types:
+          - minor
+          - patch
+    # Keep the images on Java 21 until a deliberate migration (java-version in the
+    # workflows, the pom.xml release and the Dockerfile images). The maven image is
+    # ignored entirely because its tags carry the Java version as a suffix.
+    ignore:
+      - dependency-name: "maven"
+      - dependency-name: "eclipse-temurin"
+        versions: [">=22"]
+      - dependency-name: "amazoncorretto"
+        versions: [">=22"]
+      - dependency-name: "azul-zulu"
+        versions: [">=22"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    target-branch: my-main
+    groups:
+      actions-non-major:
+        update-types:
+          - minor
+          - patch
