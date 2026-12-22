@@ -38,15 +38,18 @@ class InfluxDBTokenOnV1Test {
 		EnphaseCollectorProperties properties = new EnphaseCollectorProperties();
 		properties.setInfluxdbResource(resource);
 
-		try (InfluxDB database = new InfluxDBConfig(properties).destinationInfluxDB()) {
-			InfluxService service = new InfluxService(database, new InfluxDBSetup(properties));
+		resource.setRetentionDays(30);
+		InfluxDBSetup setup = new InfluxDBSetup(properties);
+
+		try (InfluxDB database = new InfluxDBConfig(properties).destinationInfluxDB(setup)) {
+			InfluxService service = new InfluxService(database, setup);
 			service.metricListener(new MetricCollectionEvent(this, LocalDateTime.now(), List.of(new Metric(Metric.METRIC_PRODUCTION_CURRENT, BigDecimal.valueOf(12.5)))));
 			database.flush();
 
 			assertThat(rows(database, "SHOW DATABASES")).extracting(row -> row.getFirst()).contains("solardb");
 			assertThat(rows(database, "SHOW RETENTION POLICIES ON solardb"))
 					.filteredOn(row -> "autogen".equals(row.getFirst()))
-					.singleElement().extracting(row -> row.get(1)).isEqualTo("8760h0m0s");
+					.singleElement().extracting(row -> row.get(1)).isEqualTo("720h0m0s");
 			assertThat(rows(database, "SELECT value FROM \"" + Metric.METRIC_PRODUCTION_CURRENT + "\""))
 					.singleElement().extracting(row -> row.get(1)).isEqualTo(12.5);
 		}

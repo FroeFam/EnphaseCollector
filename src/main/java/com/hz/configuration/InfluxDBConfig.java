@@ -32,6 +32,8 @@ public class InfluxDBConfig {
 
 	static final String SOLAR_DATABASE_NAME = "solardb";
 	static final String SOLAR_METRICS_DATABASE_NAME = "collectorStats";
+	private static final int REJECTED_WRITE_READ_LIMIT = 64 * 1024;
+	private static final int REJECTED_WRITE_LOG_LENGTH = 1000;
 	private static final long REJECTED_WRITE_LOG_INTERVAL = TimeUnit.MINUTES.toNanos(1);
 
 	private final AtomicLong lastRejectedWriteLog = new AtomicLong(System.nanoTime() - REJECTED_WRITE_LOG_INTERVAL);
@@ -121,7 +123,7 @@ public class InfluxDBConfig {
 
 	@Bean
 	@Profile({INFLUXDB})
-	public InfluxDB destinationInfluxDB() {
+	public InfluxDB destinationInfluxDB(InfluxDBSetup influxDBSetup) {
 		log.info("Writing solar stats to influx database at {}", config.getInfluxdbResource().getUrl());
 
 		InfluxDB database;
@@ -143,7 +145,7 @@ public class InfluxDBConfig {
 							.build();
 
 					Response response = chain.proceed(request);
-					logRejectedWrite(response);
+					handleRejectedWrite(response, influxDBSetup);
 					return response;
 				});
 				database = InfluxDBFactory.connect(config.getInfluxdbResource().getUrl(), client);
@@ -168,15 +170,23 @@ public class InfluxDBConfig {
 	}
 
 	// The batching client retries or drops failed writes without telling anyone
-	private void logRejectedWrite(Response response) throws IOException {
+	private void handleRejectedWrite(Response response, InfluxDBSetup influxDBSetup) throws IOException {
 		if (response.isSuccessful() || !response.request().url().encodedPath().endsWith("/write")) {
 			return;
+		}
+		if (response.code() == 404) {
+			influxDBSetup.writeTargetMissing();
 		}
 		long now = System.nanoTime();
 		long last = lastRejectedWriteLog.get();
 		if (now - last >= REJECTED_WRITE_LOG_INTERVAL && lastRejectedWriteLog.compareAndSet(last, now)) {
-			String message = response.peekBody(1000).string().replace(config.getInfluxdbResource().getToken(), "***").strip();
-			log.error("InfluxDB rejected write with status {}: {}", response.code(), message);
+			// Redact before cutting, so that no part of the token survives the cut
+			String message = response.peekBody(REJECTED_WRITE_READ_LIMIT).string()
+					.replace(config.getInfluxdbResource().getToken(), "***")
+					.replaceAll("\\p{Cc}", " ")
+					.strip();
+			log.error("InfluxDB rejected write with status {}: {}", response.code(),
+					message.substring(0, Math.min(message.length(), REJECTED_WRITE_LOG_LENGTH)));
 		}
 	}
 }

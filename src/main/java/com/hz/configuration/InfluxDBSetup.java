@@ -10,13 +10,17 @@ import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.RequestBody;
 import okhttp3.Response;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
-import java.util.ArrayList;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static com.hz.configuration.InfluxDBConfig.SOLAR_DATABASE_NAME;
 import static com.hz.configuration.InfluxDBConfig.SOLAR_METRICS_DATABASE_NAME;
@@ -36,37 +40,74 @@ public class InfluxDBSetup {
 	private static final String UPGRADED_BUCKET_NAME = SOLAR_DATABASE_NAME + "/" + RETENTION_POLICY;
 	private static final int SECONDS_PER_DAY = 86400;
 	private static final int DEFAULT_RETENTION_DAYS = 365;
+	private static final Duration REJECTED_RETRY_INTERVAL = Duration.ofMinutes(5);
 
 	private final EnphaseCollectorProperties.InfluxResource influx;
 	private final OkHttpClient client = new OkHttpClient();
 	private final ObjectMapper mapper = new ObjectMapper();
+	private final Clock clock;
+	private final AtomicBoolean writeTargetMissing = new AtomicBoolean();
 	private boolean ready;
+	private Instant nextRejectedRetry = Instant.MIN;
+	private Instant nextRepair = Instant.MIN;
+	private String lastRejection;
 
+	@Autowired
 	public InfluxDBSetup(EnphaseCollectorProperties config) {
+		this(config, Clock.systemUTC());
+	}
+
+	public InfluxDBSetup(EnphaseCollectorProperties config, Clock clock) {
 		this.influx = config.getInfluxdbResource();
+		this.clock = clock;
+	}
+
+	// A write was answered with 404, so a bucket, mapping or database may have gone since setup
+	void writeTargetMissing() {
+		writeTargetMissing.set(true);
 	}
 
 	// Never throws.  False means the server could not be reached, so try again later.
 	public synchronized boolean ensureReady() {
-		if (ready || !influx.isTokenSet()) {
+		if (!influx.isTokenSet()) {
+			return true;
+		}
+		Instant now = clock.instant();
+		// Limited, as setup cannot fix every 404
+		if (writeTargetMissing.getAndSet(false) && ready && !now.isBefore(nextRepair)) {
+			ready = false;
+			nextRepair = now.plus(REJECTED_RETRY_INTERVAL);
+		}
+		if (ready || now.isBefore(nextRejectedRetry)) {
 			return true;
 		}
 		try {
 			setup();
 			ready = true;
+			lastRejection = null;
 		} catch (RejectedException e) {
 			if (e.isTemporary()) {
 				log.warn("InfluxDB setup failed, will retry: {}", e.getMessage());
-			} else {
-				log.warn("InfluxDB setup not possible ({}). Writing anyway.  Check that organisation '{}' exists and prepare bucket '{}', "
-								+ "a default DBRP mapping {}/{} to it and bucket '{}', or use a token allowed to create them",
-						e.getMessage(), influx.getOrg(), SOLAR_DATABASE_NAME, SOLAR_DATABASE_NAME, RETENTION_POLICY, SOLAR_METRICS_DATABASE_NAME);
-				ready = true;
+				return false;
 			}
+			nextRejectedRetry = now.plus(REJECTED_RETRY_INTERVAL);
+			warnRejected(e);
 		} catch (Exception e) {
 			log.warn("InfluxDB setup failed, will retry: {}", e.getMessage());
+			return false;
 		}
-		return ready;
+		return true;
+	}
+
+	private void warnRejected(RejectedException e) {
+		String advice = e.advice != null ? e.advice
+				: "Check that organisation '%s' exists and prepare bucket '%s', a default DBRP mapping %s/%s to it and bucket '%s', or use a token allowed to create them"
+				.formatted(influx.getOrg(), SOLAR_DATABASE_NAME, SOLAR_DATABASE_NAME, RETENTION_POLICY, SOLAR_METRICS_DATABASE_NAME);
+		String warning = "InfluxDB setup not possible (%s). Writing anyway.  %s".formatted(e.getMessage(), advice);
+		if (!warning.equals(lastRejection)) {
+			log.warn(warning);
+			lastRejection = warning;
+		}
 	}
 
 	private void setup() throws IOException {
@@ -95,7 +136,14 @@ public class InfluxDBSetup {
 	private void createDatabase() throws IOException {
 		int days = retentionDays();
 		String query = "CREATE DATABASE \"%s\" WITH DURATION %s".formatted(SOLAR_DATABASE_NAME, days > 0 ? days + "d" : "INF");
-		send(request(url("query").build()).post(new FormBody.Builder().add("q", query).build()).build());
+		try {
+			send(request(url("query").build()).post(new FormBody.Builder().add("q", query).build()).build());
+		} catch (RejectedException e) {
+			if (e.status == 401 || e.status == 403) {
+				e.advice = "This is InfluxDB 1.x: create database '%s' on the server, or use a token allowed to create it".formatted(SOLAR_DATABASE_NAME);
+			}
+			throw e;
+		}
 	}
 
 	private String findOrganisation() throws IOException {
@@ -108,29 +156,16 @@ public class InfluxDBSetup {
 		throw new RejectedException(404, "organisation not found");
 	}
 
-	// Writes and InfluxQL queries reach whichever bucket the default mapping of the database points to
+	// Writes and InfluxQL queries reach whichever bucket the default mapping of the database points to.
+	// The server removes a mapping together with its bucket, and keeps one explicit mapping as default.
 	private void ensureSolarMapping(String orgId) throws IOException {
-		List<JsonNode> mappings = new ArrayList<>();
-		send(request(url("api/v2/dbrps").addQueryParameter("orgID", orgId).addQueryParameter("db", SOLAR_DATABASE_NAME).build()).build())
-				.path("content").forEach(mappings::add);
-
+		JsonNode mappings = send(request(url("api/v2/dbrps").addQueryParameter("orgID", orgId).addQueryParameter("db", SOLAR_DATABASE_NAME).build()).build())
+				.path("content");
 		for (JsonNode mapping : mappings) {
-			if (mapping.path("default").asBoolean() && bucketExists(mapping.path("bucketID").asText())) {
+			if (mapping.path("default").asBoolean()) {
 				return;
 			}
 		}
-
-		// A mapping for autogen that is not the default cannot be created a second time, so promote it
-		for (JsonNode mapping : mappings) {
-			if (!mapping.path("virtual").asBoolean() && !mapping.path("default").asBoolean()
-					&& RETENTION_POLICY.equals(mapping.path("retention_policy").asText())
-					&& bucketExists(mapping.path("bucketID").asText())) {
-				HttpUrl target = url("api/v2/dbrps").addPathSegment(mapping.path("id").asText()).addQueryParameter("orgID", orgId).build();
-				send(request(target).patch(json(Map.of("default", true))).build());
-				return;
-			}
-		}
-
 		String bucketId = findBucket(orgId, UPGRADED_BUCKET_NAME);
 		if (bucketId == null) {
 			bucketId = findBucket(orgId, SOLAR_DATABASE_NAME);
@@ -145,18 +180,6 @@ public class InfluxDBSetup {
 				"retention_policy", RETENTION_POLICY,
 				"default", true))).build());
 		log.info("Created InfluxDB mapping for database {}", SOLAR_DATABASE_NAME);
-	}
-
-	private boolean bucketExists(String bucketId) throws IOException {
-		try {
-			send(request(url("api/v2/buckets").addPathSegment(bucketId).build()).build());
-			return true;
-		} catch (RejectedException e) {
-			if (e.status == 404) {
-				return false;
-			}
-			throw e;
-		}
 	}
 
 	private String findBucket(String orgId, String name) throws IOException {
@@ -213,6 +236,7 @@ public class InfluxDBSetup {
 
 	private static class RejectedException extends IOException {
 		private final int status;
+		private String advice;
 
 		RejectedException(int status, String message) {
 			super(message);

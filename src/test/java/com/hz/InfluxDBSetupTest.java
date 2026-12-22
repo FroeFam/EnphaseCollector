@@ -189,6 +189,53 @@ class InfluxDBSetupTest {
 		}
 	}
 
+	@ParameterizedTest
+	@ValueSource(strings = {V207, V210})
+	void a6OrganisationCreatedLaterIsSetUpWithoutARestart(String image) throws IOException {
+		Server server = emptyServer(image);
+		EnphaseCollectorProperties properties = server.properties(ADMIN_TOKEN);
+		MutableClock clock = new MutableClock();
+		App app = app(properties, new InfluxDBSetup(properties, clock));
+
+		server.renameOrganisation("not-yet-there");
+		app.collect(1.25);
+		server.renameOrganisation(ORG);
+		clock.advance(Duration.ofMinutes(5));
+		app.collect(2.25);
+
+		assertThat(server.values()).contains(2.25);
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = {V207, V210})
+	void a6DeletedBucketIsCreatedAgain(String image) throws IOException {
+		Server server = emptyServer(image);
+		App app = app(server.properties(ADMIN_TOKEN));
+		app.collect(1.25);
+
+		server.deleteBucket("solardb");
+		app.collect(2.25);
+		app.collect(3.25);
+
+		assertThat(server.values()).contains(3.25);
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = {V207, V210})
+	void a1ConfiguredOrganisationIsUsed(String image) throws IOException {
+		Server server = emptyServer(image);
+		EnphaseCollectorProperties properties = server.properties(ADMIN_TOKEN);
+		properties.getInfluxdbResource().setOrg("made-up-org");
+		server.renameOrganisation("made-up-org");
+		try {
+			app(properties).collect(9.5);
+
+			assertThat(server.values()).containsExactly(9.5);
+		} finally {
+			server.renameOrganisation(ORG);
+		}
+	}
+
 	private static void awaitOutput(CapturedOutput output, String text) throws InterruptedException {
 		for (int i = 0; i < 100 && !output.getAll().contains(text); i++) {
 			Thread.sleep(100);
@@ -196,9 +243,13 @@ class InfluxDBSetupTest {
 	}
 
 	private App app(EnphaseCollectorProperties properties) {
-		InfluxDB database = new InfluxDBConfig(properties).destinationInfluxDB();
+		return app(properties, new InfluxDBSetup(properties));
+	}
+
+	private App app(EnphaseCollectorProperties properties, InfluxDBSetup setup) {
+		InfluxDB database = new InfluxDBConfig(properties).destinationInfluxDB(setup);
 		opened.add(database);
-		return new App(database, new InfluxService(database, new InfluxDBSetup(properties)));
+		return new App(database, new InfluxService(database, setup));
 	}
 
 	private record App(InfluxDB database, InfluxService service) {
@@ -300,6 +351,15 @@ class InfluxDBSetupTest {
 			call("POST", "/api/v2/dbrps", Map.of("orgID", orgId, "bucketID", bucketId, "database", "solardb", "retention_policy", "autogen", "default", true));
 		}
 
+		void renameOrganisation(String name) throws IOException {
+			call("PATCH", "/api/v2/orgs/" + orgId, Map.of("name", name));
+		}
+
+		void deleteBucket(String name) throws IOException {
+			String id = buckets().stream().filter(b -> name.equals(b.path("name").asText())).findFirst().orElseThrow().path("id").asText();
+			call("DELETE", "/api/v2/buckets/" + id, null);
+		}
+
 		String writeOnlyToken(String bucketId) throws IOException {
 			Map<String, Object> permission = Map.of("action", "write", "resource", Map.of("type", "buckets", "id", bucketId, "orgID", orgId));
 			return call("POST", "/api/v2/authorizations", Map.of("orgID", orgId, "permissions", List.of(permission))).path("token").asText();
@@ -307,7 +367,8 @@ class InfluxDBSetupTest {
 
 		// Reads through InfluxQL, the way the app's consumers do
 		List<Double> values() {
-			InfluxDB database = new InfluxDBConfig(properties(ADMIN_TOKEN)).destinationInfluxDB();
+			EnphaseCollectorProperties properties = properties(ADMIN_TOKEN);
+			InfluxDB database = new InfluxDBConfig(properties).destinationInfluxDB(new InfluxDBSetup(properties));
 			opened.add(database);
 			QueryResult result = database.query(new Query("SELECT value FROM \"" + MEASUREMENT + "\"", "solardb"));
 			QueryResult.Result first = result.getResults().getFirst();
