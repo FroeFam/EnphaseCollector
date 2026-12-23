@@ -126,7 +126,7 @@ Available environment variables descriptions:
 - ENVOY_INFLUXDBRESOURCE_PASSWORD Set if your Influx Database needs a user/password
 - ENVOY_INFLUXDBRESOURCE_TOKEN    Set to your API token for InfluxDB 2.x (used instead of user/password)
 - ENVOY_INFLUXDBRESOURCE_ORG      InfluxDB 2.x organisation the token belongs to.  Default hzindustries
-- ENVOY_INFLUXDBRESOURCE_RETENTIONDAYS Days of solar history to keep, used only when a token is set and solardb is being created.  Default 365, 0 keeps everything
+- ENVOY_INFLUXDBRESOURCE_RETENTIONDAYS Days of solar history to keep, used only when a token is set and solardb is being created.  Default 0, which keeps everything
 - ENVOY_PVOUTPUTRESOURCE_SYSTEMID Set to your pvoutput systemid
 - ENVOY_PVOUTPUTRESOURCE_KEY      Set to your pvoutput key
 - ENVOY_MQQTRESOURCE_HOST         Set to your MQTT Server IP Address
@@ -196,7 +196,7 @@ The application copies your history to InfluxDB 2.x and shows the progress on a 
 - Install InfluxDB 2.x next to the old server (a different host or port) and keep 1.8 running.
 - Create the organisation `hzindustries`, or set `ENVOY_INFLUXDBRESOURCE_ORG` to the name of yours.
 - Create an API token.  An all access token is the simplest choice.
-- If your 1.8 server keeps more than 365 days of data, set `ENVOY_INFLUXDBRESOURCE_RETENTIONDAYS` before you switch (0 keeps everything).  It is only used when `solardb` is created.  For a bucket that already exists, raise its retention in InfluxDB 2.x.  The copy does not start while 2.x keeps data for a shorter time than 1.8.
+- InfluxDB 2.x keeps your whole history unless you set `ENVOY_INFLUXDBRESOURCE_RETENTIONDAYS`, which is only used when `solardb` is created.  A bucket that already exists keeps its own limit, which was 365 days in earlier versions.  Raise it in InfluxDB 2.x if needed.  The copy does not start while 2.x keeps data for a shorter time than 1.8.
 
 ### 2. Change the settings and restart
 The values you used for 1.8 move to the migration source, and the normal settings point to 2.x.
