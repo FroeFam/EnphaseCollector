@@ -153,7 +153,7 @@ public class EnphaseCollectorProperties {
     @NoArgsConstructor
     public static class InfluxResource extends ProtectedHTTPResource {
         private String org = "hzindustries";     // InfluxDB 2.x organisation
-        private Integer retentionDays;           // Unset means 365, 0 means keep forever
+        private Integer retentionDays;           // Unset or 0 means keep forever
     }
 
     @Data
