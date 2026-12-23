@@ -183,7 +183,7 @@ public class InfluxRollbackService {
 			return notReady("The old server lacks readings of %d metrics. Run 'Complete the old server'.".formatted(metrics.size()),
 					Instant.ofEpochMilli(hours.first()), Instant.ofEpochMilli(hours.last()).plus(1, ChronoUnit.HOURS), newest, now);
 		}
-		return new Status(Readiness.READY, "The old server holds every reading", null, null, newest, now);
+		return new Status(Readiness.READY, "The old server holds every reading of the last 7 days. 'Complete the old server' compares everything.", null, null, newest, now);
 	}
 
 	private Status notReady(String reason, Instant from, Instant to, Instant newest, Instant checked) {

@@ -192,3 +192,27 @@
         background: var(--gradient-color-red);
     }
 }
+
+/*=============== INFLUXDB MIGRATION ===============*/
+.migration-text {
+    overflow-wrap: anywhere;
+}
+
+/* long lists scroll inside the page, a metric per panel makes them long */
+.migration-scroll {
+    max-height: 22rem;
+    overflow-y: auto;
+}
+
+.migration-scroll thead th {
+    position: sticky;
+    top: 0;
+    background-color: var(--bulma-scheme-main);
+}
+
+/* flush with the tabs on wide screens, like the other tabs, but not against the edge of a phone */
+@media screen and (max-width: 768px) {
+    .migration-text {
+        padding: 0 .75rem;
+    }
+}

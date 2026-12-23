@@ -138,8 +138,14 @@ public class InfluxMirrorService implements DisposableBean {
 		}
 	}
 
+	// A restart for a rollback must not lose the last reading, so give the queue a moment to be sent
 	@Override
 	public void destroy() {
+		try {
+			awaitEmpty(settings.getDrainWait());
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+		}
 		synchronized (queue) {
 			closed = true;
 		}

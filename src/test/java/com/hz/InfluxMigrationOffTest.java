@@ -36,5 +36,7 @@ class InfluxMigrationOffTest {
 			mvc.perform(post("/influx-migration/" + operation).header("X-Solar-Migration", "1")).andExpect(status().isNotFound());
 		}
 		assertThat(context.getBeanNamesForType(InfluxMirrorService.class)).isEmpty();
+		String page = mvc.perform(get("/")).andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+		assertThat(page).contains("timeline-event").doesNotContain("migration-event", "migration-data", "migration.js");
 	}
 }

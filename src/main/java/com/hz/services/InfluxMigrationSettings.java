@@ -16,5 +16,5 @@ public class InfluxMigrationSettings {
 	private Duration retryBackoff = Duration.ofSeconds(1);  // doubles with every retry
 	private Duration mirrorMaxBackoff = Duration.ofSeconds(30);
 	private Duration rollbackRefresh = Duration.ofMinutes(1);
-	private Duration drainWait = Duration.ofSeconds(2);     // rollback check waits this long for the queue to empty
+	private Duration drainWait = Duration.ofSeconds(2);     // how long the rollback check and shutdown wait for the queue to empty
 }

@@ -231,7 +231,10 @@ class InfluxMigrationTest {
 		rig.sourceProxy.mode(Proxy.Mode.PASS);
 		rig.awaitQueueEmpty();
 		assertThat(InfluxServers.points(InfluxServers.v18())).isEqualTo(rig.target());
-		assertThat(rig.rollback.refreshNow().status()).isEqualTo(Readiness.READY);
+		InfluxRollbackService.Status ready = rig.rollback.refreshNow();
+		assertThat(ready.status()).isEqualTo(Readiness.READY);
+		// only the last 7 days are compared, and the text says so
+		assertThat(ready.reason()).contains("last 7 days", "'Complete the old server' compares everything");
 	}
 
 	@Test
@@ -357,6 +360,35 @@ class InfluxMigrationTest {
 		rig.awaitEnd();
 		assertThat(InfluxServers.points(InfluxServers.v18()).get(PRODUCTION)).containsKey(missing);
 		assertThat(rig.rollback.refreshNow().status()).isEqualTo(Readiness.READY);
+	}
+
+	@Test
+	void stoppingSendsTheQueuedReadingFirst() throws Exception {
+		Rig rig = new Rig(V207);
+		rig.sourceProxy.beforeWrite(() -> sleep(200));
+		rig.mirror.metricListener(reading());
+
+		rig.mirror.destroy();
+
+		assertThat(rig.mirror.status().queuedReadings()).isZero();
+		await(() -> InfluxServers.points(InfluxServers.v18()).containsKey(PRODUCTION));
+	}
+
+	@ParameterizedTest
+	@EnumSource(value = Proxy.Mode.class, names = {"DOWN", "BLACKHOLE"})
+	void stoppingIsPromptWhenTheOldServerIsDown(Proxy.Mode mode) {
+		Rig rig = new Rig(V207);
+		rig.sourceProxy.mode(mode);
+		rig.mirror.metricListener(reading());
+
+		long started = System.nanoTime();
+		rig.mirror.destroy();
+
+		assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofMillis(900));
+	}
+
+	private MetricCollectionEvent reading() {
+		return new MetricCollectionEvent(this, LocalDateTime.now(), List.of(new Metric(PRODUCTION, BigDecimal.ONE)));
 	}
 
 	// Three metrics, every 30 minutes for three days, ending an hour ago
