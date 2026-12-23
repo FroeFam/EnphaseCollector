@@ -213,9 +213,6 @@ Write down the old values first, as you need them to go back.  Keep `SPRING_PROF
 ### 3. Copy the history
 Open the Migration tab, press **Check**, then **Start copy**.  You can close the page while it runs.  A restart stops the copy safely, and **Start copy** carries on.  The page lists anything that is not copied, such as other retention policies and measurements with tags.  The application's own statistics in `collectorStats` are not copied either.
 
-### 4. Change Grafana
-Add an InfluxDB data source for the new server.  Choose query language InfluxQL, database `solardb`, and add the HTTP header `Authorization` with the value `Token` followed by a space and your token.
-
 ### Going back
 You can go back at any time.
 1. Check that the Migration tab says **You can go back now**.  It compares the last 7 days.  **Complete the old server** compares everything and adds what the old server lacks.
