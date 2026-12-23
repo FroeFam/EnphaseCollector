@@ -6,7 +6,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.openqa.selenium.Dimension;
-import org.openqa.selenium.OutputType;
 import org.openqa.selenium.chrome.ChromeOptions;
 import org.openqa.selenium.logging.LogEntry;
 import org.openqa.selenium.logging.LogType;
@@ -23,8 +22,6 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -35,6 +32,7 @@ import java.util.logging.Level;
 
 import static com.codeborne.selenide.CollectionCondition.size;
 import static com.codeborne.selenide.Condition.attribute;
+import static com.codeborne.selenide.Condition.cssClass;
 import static com.codeborne.selenide.Condition.disabled;
 import static com.codeborne.selenide.Condition.enabled;
 import static com.codeborne.selenide.Condition.exactText;
@@ -46,9 +44,10 @@ import static com.codeborne.selenide.Selenide.$$;
 import static com.codeborne.selenide.Selenide.executeJavaScript;
 import static com.codeborne.selenide.Selenide.open;
 import static com.codeborne.selenide.Selenide.refresh;
+import static com.codeborne.selenide.Selenide.sleep;
 import static org.assertj.core.api.Assertions.assertThat;
 
-// B9: the Migration tab in a browser.  Screenshots are written to .work when that folder exists.
+// The Migration tab in a browser.
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles({"testing", "influxdb"})
 @Import(TestEnphaseSystemInfoConfig.class)
@@ -105,8 +104,12 @@ class InfluxMigrationBrowserTest {
 
 		$("#migration-event").click();
 		$("#mig-source").shouldHave(text("127.0.0.1:"), LONG);
-		$("#mig-check-button").shouldBe(enabled).click();
+		$("#mig-check-button").shouldBe(enabled);
+		assertPrimary("mig-check-button");
+		$("#mig-check-button").click();
 		$("#mig-check-title").shouldHave(exactText("Check passed"), LONG);
+		$("#mig-start-button").shouldBe(enabled);
+		assertPrimary("mig-start-button");
 		$("#mig-next").shouldBe(hidden);
 
 		$("#mig-start-button").shouldBe(enabled).click();
@@ -115,8 +118,8 @@ class InfluxMigrationBrowserTest {
 		$("#mig-next").shouldBe(visible);
 		$("#mig-rollback").shouldHave(attribute("data-status", "READY"), LONG);
 		$("#mig-rollback-title").shouldHave(exactText("You can go back now"));
+		assertPrimary();
 		assertMarkupIsText();
-		screenshot(driver, "migration-ready-done.png");
 
 		refresh();
 		$("#migration-event").click();
@@ -131,6 +134,7 @@ class InfluxMigrationBrowserTest {
 		$("#mig-offline").shouldHave(text("Cannot reach the application"), LONG);
 		$("#mig-rollback").shouldHave(attribute("data-status", "UNKNOWN"));
 		$("#mig-start-button").shouldBe(disabled);
+		assertPrimary();
 		executeJavaScript("window.fetch = window.realFetch;");
 		$("#mig-offline").shouldBe(hidden, LONG);
 		$("#mig-rollback").shouldHave(attribute("data-status", "READY"), LONG);
@@ -157,9 +161,7 @@ class InfluxMigrationBrowserTest {
 
 		driver.manage().window().setSize(new Dimension(375, 2600));
 		assertThat((Long) executeJavaScript("return window.innerWidth;")).isEqualTo(375L);
-		assertThat((Long) executeJavaScript("return document.getElementById('migration-data').scrollWidth - document.getElementById('migration-data').clientWidth;"))
-				.isZero();
-		screenshot(driver, "migration-375px.png");
+		assertFits("done");
 
 		// proves that the console is captured before relying on it
 		executeJavaScript("console.log('end of migration test');");
@@ -171,103 +173,144 @@ class InfluxMigrationBrowserTest {
 				.noneMatch(message -> message.contains("Content Security Policy"));
 	}
 
-	/*
-	 * Screenshots for review, in .work/ui: the existing tabs and the Migration tab in each state, the states made
-	 * from stubbed status JSON.  Run with -Dtest=InfluxMigrationBrowserTest#screens
-	 */
+	// Every state of the page, from made-up answers of the server
 	@Test
-	void screens() throws IOException {
+	void everyState() throws IOException {
 		RemoteWebDriver driver = browser(new ChromeOptions().addArguments("--headless=new"));
-		driver.manage().window().setSize(new Dimension(1280, 1400));
+		driver.manage().window().setSize(new Dimension(1280, 800));
 		open("http://host.testcontainers.internal:%d/solar".formatted(appPort));
-		for (String tab : List.of("live", "qna")) {
-			$("#" + tab + "-event").click();
-			com.codeborne.selenide.Selenide.sleep(1500);
-			screenshot(driver, "ui/existing-" + tab + ".png");
-		}
-
 		$("#migration-event").click();
 		$("#mig-check-button").shouldBe(enabled, LONG);
-		for (Screen screen : Screen.values()) {
-			capture(driver, screen, 1280, screen.height);
+		List<String> screens = List.of("not_started", "checking", "check_passed", "check_failed", "running", "stalled", "failed", "done", "not_ready");
+		for (String screen : screens) {
+			stub(screen);
+			assertPrimary(PRIMARY.getOrDefault(screen, new String[0]));
+			assertThat((String) executeJavaScript(CONTRAST_FAILURES)).as(screen).isEmpty();
+			$("#mig-offline").shouldBe(hidden);
+			if (screen.equals("running") || screen.equals("stalled")) {
+				// the answer, the percent and the bar without scrolling
+				assertThat((Boolean) executeJavaScript("return document.getElementById('mig-bar').getBoundingClientRect().bottom <= window.innerHeight;"))
+						.as(screen + " above the fold").isTrue();
+			}
 		}
-		for (Screen screen : List.of(Screen.NOT_STARTED, Screen.RUNNING, Screen.FAILED, Screen.NOT_READY)) {
-			capture(driver, screen, 375, screen.height + 700);
-			assertThat((Long) executeJavaScript("return document.getElementById('migration-data').scrollWidth - document.getElementById('migration-data').clientWidth;"))
-					.isZero();
-		}
-	}
+		assertQuietLists();
+		assertWording();
 
-	private enum Screen {
-		NOT_STARTED(1200, "Checking whether you can go back", "nothing is being copied"),
-		RUNNING(1900, "You can go back now", "copying history"),
-		STALLED(1900, "You can go back now", "copying history"),
-		CHECK_FAILED(1400, "You can go back now", "stopped with an error"),
-		FAILED(2100, "You can go back now", "stopped with an error"),
-		NOT_READY(2200, "Not ready to go back", "done, your history is on InfluxDB 2.x"),
-		DONE(2200, "You can go back now", "done, your history is on InfluxDB 2.x");
-
-		private final int height;
-		private final String title;
-		private final String now;
-
-		Screen(int height, String title, String now) {
-			this.height = height;
-			this.title = title;
-			this.now = now;
+		driver.manage().window().setSize(new Dimension(375, 800));
+		for (String screen : screens) {
+			stub(screen);
+			assertFits(screen);
 		}
 	}
 
-	// Every status request from here on answers with the made up state
-	private void capture(RemoteWebDriver driver, Screen screen, int width, int height) throws IOException {
-		driver.manage().window().setSize(new Dimension(width, height));
+	private void assertFits(String screen) {
+		assertThat((Long) executeJavaScript("const e = document.getElementById('migration-data'); return e.scrollWidth - e.clientWidth;"))
+				.as(screen + " wider than the page").isZero();
+	}
+
+	// screens not listed have no primary button
+	private static final Map<String, String[]> PRIMARY = Map.of(
+			"not_started", new String[]{"mig-check-button"},
+			"check_passed", new String[]{"mig-start-button"},
+			"check_failed", new String[]{"mig-check-button"},
+			"failed", new String[]{"mig-start-button"},
+			"not_ready", new String[]{"mig-repair-button"});
+
+	private void assertPrimary(String... ids) {
+		$$("#migration-data .button.is-primary").shouldHave(size(ids.length));
+		for (String id : ids) {
+			$("#" + id).shouldHave(cssClass("is-primary")).shouldBe(enabled);
+		}
+	}
+
+	// Polling an unchanged check must not touch the lists, or screen readers read them again
+	private void assertQuietLists() throws IOException {
+		for (String screen : List.of("check_passed", "check_failed")) {
+			stub(screen);
+			executeJavaScript("""
+					window.listChanges = 0;
+					window.listObserver = new MutationObserver(m => window.listChanges += m.length);
+					['mig-problems', 'mig-not-copied-list'].forEach(id =>
+					  window.listObserver.observe(document.getElementById(id), {childList: true, subtree: true, characterData: true}));""");
+			for (int i = 0; i < 3; i++) {
+				$("#migration-event").click();
+				sleep(500);
+			}
+			assertThat((Long) executeJavaScript("window.listObserver.disconnect(); return window.listChanges;")).as(screen).isZero();
+		}
+	}
+
+	private void assertWording() throws IOException {
+		stub("not_ready");
+		String page = executeJavaScript("return document.getElementById('migration-data').textContent.replace(/\\s+/g, ' ');");
+		assertThat(page)
+				.contains("Existing readings on the old server are never changed or deleted, only missing ones added.")
+				.contains("Copy missing readings back")
+				.doesNotContain("Complete the old server", "never changes or deletes anything", "at any time");
+	}
+
+	// Contrast of the text of the buttons, of the labels on the rollback box and of the error boxes, and of the focus outline
+	private static final String CONTRAST_SETUP = """
+			const c = document.createElement('canvas'); c.width = c.height = 1; const x = c.getContext('2d', {willReadFrequently:true});
+			const rgba = v => { x.clearRect(0,0,1,1); x.fillStyle = v; x.fillRect(0,0,1,1); const d = x.getImageData(0,0,1,1).data; return [d[0],d[1],d[2],d[3]/255]; };
+			const over = (f,b) => [0,1,2].map(i => f[i]*f[3] + b[i]*(1-f[3]));
+			const lum = a => a.slice(0,3).map(v => { v/=255; return v<=0.03928 ? v/12.92 : Math.pow((v+0.055)/1.055,2.4); }).reduce((s,v,i) => s + v*[0.2126,0.7152,0.0722][i], 0);
+			const bg = e => { const chain = []; for (; e; e = e.parentElement) chain.unshift(rgba(getComputedStyle(e).backgroundColor)); return chain.reduce((b,f) => over(f,b), [255,255,255]); };
+			const ratio = (a,b) => Math.round((Math.max(lum(a),lum(b))+0.05)/(Math.min(lum(a),lum(b))+0.05)*100)/100;
+			const found = [];
+			for (const e of document.querySelectorAll('#migration-data .button, #mig-rollback dt, #mig-rollback dd, #mig-rollback p, #mig-rollback summary, #mig-rollback-title, .mig-alert span, .mig-alert li')) {
+			  if (!e.getClientRects().length || !e.textContent.trim()) continue;
+			  const name = e.matches('.button') ? e.id + (e.disabled ? ' disabled' : e.classList.contains('is-primary') ? ' primary' : ' enabled') : (e.id || e.tagName);
+			  found.push([name, ratio(over(rgba(getComputedStyle(e).color), bg(e)), bg(e))]);
+			}
+			""";
+
+	private static final String CONTRAST_FAILURES = CONTRAST_SETUP + """
+			return found.filter(f => f[1] < 4.5).map(f => f.join(' ')).join(', ');""";
+
+	private void stub(String screen) throws IOException {
 		executeJavaScript("const body = arguments[0]; window.fetch = async () => new Response(body);",
 				new ObjectMapper().writeValueAsString(status(screen)));
 		$("#migration-event").click();
-		$("#mig-rollback-title").shouldHave(exactText(screen.title), LONG);
-		$("#mig-now").shouldHave(text(screen.now), LONG);
-		if (screen == Screen.STALLED) {
-			$("#mig-stalled").shouldBe(visible);
-		}
-		screenshot(driver, "ui/" + screen.name().toLowerCase().replace('_', '-') + "-" + width + ".png");
+		sleep(700);
+		executeJavaScript("window.scrollTo(0,0)");
 	}
 
 	// 44 metrics, as a system with 40 panels has
-	private static Map<String, Object> status(Screen screen) {
+	private static Map<String, Object> status(String screen) {
 		String time = "2026-03-01T10:15:00Z";
 		String state = switch (screen) {
-			case NOT_STARTED -> "IDLE";
-			case RUNNING, STALLED -> "RUNNING";
-			case CHECK_FAILED, FAILED -> "FAILED";
+			case "not_started" -> "IDLE";
+			case "checking" -> "CHECKING";
+			case "check_passed" -> "READY";
+			case "running", "stalled" -> "RUNNING";
+			case "check_failed", "failed" -> "FAILED";
 			default -> "DONE";
 		};
-		boolean started = screen != Screen.NOT_STARTED;
-		boolean copied = started && screen != Screen.CHECK_FAILED;
+		boolean started = !screen.equals("not_started");
+		boolean checkOnly = screen.equals("checking") || screen.equals("check_passed") || screen.equals("check_failed");
+		boolean copied = started && !checkOnly;
 		boolean finished = state.equals("DONE");
 		List<Object> metrics = new ArrayList<>();
 		for (int i = 0; copied && i < 44; i++) {
-			String metric;
-			if (finished || i < 17) {
-				metric = "VERIFIED";
-			} else if (i > 17) {
-				metric = "WAITING";
-			} else {
-				metric = screen == Screen.FAILED ? "FAILED" : "COPYING";
-			}
-			long done = metric.equals("VERIFIED") ? 35040 : metric.equals("WAITING") ? 0 : 12000;
-			metrics.add(map("name", "solar.panel.1212000000" + (10 + i), "status", metric, "pointsDone", done, "pointsTotal", 35040));
+			String metric = finished || i < 17 ? "VERIFIED" : i > 17 ? "WAITING" : screen.equals("failed") ? "FAILED" : "COPYING";
+			long done = metric.equals("VERIFIED") ? 350400 : metric.equals("WAITING") ? 0 : 120000;
+			String name = i % 3 == 0 ? "solar.panel.121200000" + (100 + i) + ".production.current.watts.inverter" : "solar.panel.1212000000" + (10 + i);
+			metrics.add(map("name", name, "status", metric, "pointsDone", done, "pointsTotal", 350400));
 		}
-		long total = metrics.size() * 35040L;
-		long done = finished ? total : copied ? 17 * 35040 + 12000 : 0;
+		long total = metrics.size() * 350400L;
+		long done = finished ? total : copied ? 17 * 350400 + 120000 : 0;
 		String problem = "InfluxDB 2.x keeps data for 30 days but the old server keeps it for 365 days. Raise the retention of the bucket, then check again.";
-		String error = screen == Screen.CHECK_FAILED ? problem : screen == Screen.FAILED ? "InfluxDB 2.x: Failed to connect to influxdb2" : null;
-		Object check = !started ? null : map("ok", screen != Screen.CHECK_FAILED,
-				"problems", screen == Screen.CHECK_FAILED ? List.of(problem) : List.of(),
+		String problem2 = "InfluxDB 2.x: HTTP 401 unauthorized: {\"code\":\"unauthorized\",\"message\":\"unauthorized access\"} while reading bucket solardb_autogen_retention_policy_of_organisation_hzindustries at http://influxdb2:8086/api/v2/buckets";
+		String error = screen.equals("check_failed") ? problem : screen.equals("failed") ? "InfluxDB 2.x: Failed to connect to influxdb2/172.18.0.5:8086: connect timed out after 10000ms while writing metric solar.panel.121200000027" : null;
+		boolean hasCheck = started && !screen.equals("checking");
+		Object check = !hasCheck ? null : map("ok", !screen.equals("check_failed"),
+				"problems", screen.equals("check_failed") ? List.of(problem, problem2) : List.of(),
 				"notCopied", List.of(map("name", "weather", "reason", "has tags")),
 				"sourceVersion", "1.8.10", "targetVersion", "2.7.12",
-				"sourceRetentionDays", 365, "targetRetentionDays", screen == Screen.CHECK_FAILED ? 30 : 365, "checkedAt", time);
-		boolean notReady = screen == Screen.NOT_READY;
-		String reason = "The old server holds every reading of the last 7 days. 'Complete the old server' compares everything.";
+				"sourceRetentionDays", 365, "targetRetentionDays", screen.equals("check_failed") ? 30 : 365, "checkedAt", time);
+		boolean notReady = screen.equals("not_ready");
+		String reason = "The old server holds every reading of the last 7 days. 'Copy missing readings back' compares everything.";
 		if (!started) {
 			reason = "Not checked yet";
 		} else if (notReady) {
@@ -275,18 +318,18 @@ class InfluxMigrationBrowserTest {
 		}
 		return map("source", map("host", "influxdb", "port", 8086),
 				"target", map("host", "influxdb2", "port", 8086, "org", "hzindustries"),
-				"run", map("state", state, "direction", started ? "COPY" : null, "error", error,
+				"run", map("state", state, "direction", started && !checkOnly ? "COPY" : null, "error", error,
 						"startedAt", started ? time : null,
-						"lastProgressAt", !started ? null : screen == Screen.STALLED ? time : "2026-03-01T10:18:18Z",
+						"lastProgressAt", !started ? null : screen.equals("stalled") ? time : "2026-03-01T10:18:18Z",
 						"percent", total == 0 ? 0 : done * 100 / total, "pointsDone", done, "pointsTotal", total,
-						"currentMetric", state.equals("RUNNING") ? "solar.panel.121200000027" : null,
+						"currentMetric", state.equals("RUNNING") ? "solar.panel.121200000117.production.current.watts.inverter" : null,
 						"metricsDone", finished ? 44 : copied ? 17 : 0, "metricsTotal", metrics.size(),
 						"elapsedSeconds", started ? 200 : 0,
 						"estimatedSecondsLeft", state.equals("RUNNING") ? 312 : null, "metrics", metrics),
 				"check", check,
-				"mirror", map("queuedReadings", notReady ? 240 : 0, "droppedReadings", 0),
+				"mirror", map("queuedReadings", notReady ? 240 : 0, "droppedReadings", notReady ? 12 : 0),
 				"rollback", map("status", !started ? "CHECKING" : notReady ? "NOT_READY" : "READY", "reason", reason,
-						"from", notReady ? "2026-03-01T09:15:00Z" : null, "to", null,
+						"from", notReady ? "2026-03-01T09:15:00Z" : null, "to", notReady ? "2026-03-01T10:05:00Z" : null,
 						"newestReading", started ? time : null, "checkedAt", started ? time : null));
 	}
 
@@ -311,15 +354,9 @@ class InfluxMigrationBrowserTest {
 	void quit() {
 		driver.quit();
 	}
+
 	private void assertMarkupIsText() {
 		$$("#mig-metric-rows td").findBy(exactText(MARKUP)).shouldBe(visible);
 		$$("#mig-metric-rows b").shouldHave(size(0));
-	}
-
-	private void screenshot(RemoteWebDriver driver, String name) throws IOException {
-		Path work = Path.of(".work");
-		if (Files.isDirectory(work)) {
-			Files.write(work.resolve(name), driver.getScreenshotAs(OutputType.BYTES));
-		}
 	}
 }

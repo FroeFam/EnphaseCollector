@@ -25,15 +25,19 @@ import org.springframework.boot.test.system.OutputCaptureExtension;
 
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
@@ -51,6 +55,7 @@ class InfluxMigrationTest {
 	private static final String CONSUMPTION = Metric.METRIC_CONSUMPTION_CURRENT;
 	private static final String PANEL = Metric.METRIC_PANEL_NAME_PREFIX + "121200000001";
 	private static final long HOUR = Duration.ofHours(1).toMillis();
+	private static final long DAY = Duration.ofDays(1).toMillis();
 
 	private final List<AutoCloseable> open = new ArrayList<>();
 
@@ -234,7 +239,7 @@ class InfluxMigrationTest {
 		InfluxRollbackService.Status ready = rig.rollback.refreshNow();
 		assertThat(ready.status()).isEqualTo(Readiness.READY);
 		// only the last 7 days are compared, and the text says so
-		assertThat(ready.reason()).contains("last 7 days", "'Complete the old server' compares everything");
+		assertThat(ready.reason()).contains("last 7 days", "'Copy missing readings back' compares everything");
 	}
 
 	@Test
@@ -360,6 +365,181 @@ class InfluxMigrationTest {
 		rig.awaitEnd();
 		assertThat(InfluxServers.points(InfluxServers.v18()).get(PRODUCTION)).containsKey(missing);
 		assertThat(rig.rollback.refreshNow().status()).isEqualTo(Readiness.READY);
+	}
+
+	@Test
+	void aHoleOlderThanSevenDaysIsFoundAfterARestart() throws Exception {
+		Rig rig = new Rig(V210);
+		assertThat(rig.setup.ensureReady()).isTrue();
+		long old = System.currentTimeMillis() - 30 * DAY;
+		long now = System.currentTimeMillis() - 60_000;
+		both(V210, line(PRODUCTION, "1", now));
+		write2(V210, line(PRODUCTION, "1", old));
+		rig.restart();
+
+		InfluxRollbackService.Status status = rig.rollback.refreshNow();
+
+		assertThat(status.status()).as(status.reason()).isEqualTo(Readiness.NOT_READY);
+		assertThat(status.from()).isBeforeOrEqualTo(Instant.ofEpochMilli(old));
+		assertThat(status.to()).isAfter(Instant.ofEpochMilli(old));
+		assertThat(rig.rollback.refreshNow().status()).isEqualTo(Readiness.NOT_READY);
+		InfluxServers.write18(line(PRODUCTION, "1", old));
+		assertThat(rig.rollback.refreshNow().status()).isEqualTo(Readiness.READY);
+	}
+
+	@Test
+	void anIncompleteRangeStaysComparedUntilItIsComplete() throws Exception {
+		Rig rig = new Rig(V207);
+		assertThat(rig.setup.ensureReady()).isTrue();
+		long now = System.currentTimeMillis() - 60_000;
+		long hole = now - 6 * DAY;
+		both(V207, line(PRODUCTION, "1", now));
+		// equal counts for the day, so only comparing the range again can find it
+		InfluxServers.write18(line(PRODUCTION, "1", hole + 1));
+		write2(V207, line(PRODUCTION, "1", hole));
+		assertThat(rig.rollback.refreshNow().status()).isEqualTo(Readiness.NOT_READY);
+
+		rig.settings.setClock(Clock.offset(Clock.systemUTC(), Duration.ofDays(3)));
+		both(V207, line(PRODUCTION, "1", now + 3 * DAY));
+		InfluxRollbackService.Status status = rig.rollback.refreshNow();
+
+		assertThat(status.status()).as(status.reason()).isEqualTo(Readiness.NOT_READY);
+		assertThat(status.from()).isBeforeOrEqualTo(Instant.ofEpochMilli(hole));
+		InfluxServers.write18(line(PRODUCTION, "1", hole));
+		assertThat(rig.rollback.refreshNow().status()).isEqualTo(Readiness.READY);
+	}
+
+	@Test
+	void equalHourlyCountsWithOtherTimestampsAreNotReady() throws Exception {
+		Rig rig = new Rig(V207);
+		assertThat(rig.setup.ensureReady()).isTrue();
+		long hour = hourStart() - 10 * HOUR;
+		both(V207, line(PRODUCTION, "1", System.currentTimeMillis() - 60_000));
+		InfluxServers.write18(line(PRODUCTION, "1", hour + 1000), line(PRODUCTION, "1", hour + 3000));
+		write2(V207, line(PRODUCTION, "1", hour + 1000), line(PRODUCTION, "1", hour + 2000));
+
+		InfluxRollbackService.Status status = rig.rollback.refreshNow();
+
+		assertThat(status.status()).as(status.reason()).isEqualTo(Readiness.NOT_READY);
+		assertThat(status.from()).isEqualTo(Instant.ofEpochMilli(hour));
+		assertThat(status.to()).isEqualTo(Instant.ofEpochMilli(hour + HOUR));
+	}
+
+	@Test
+	void verifiedHoursAreComparedAgainWhenRecentOrChanged() throws Exception {
+		Rig rig = new Rig(V207);
+		assertThat(rig.setup.ensureReady()).isTrue();
+		long recent = System.currentTimeMillis() - 60_000;
+		long earlier = hourStart() - 10 * HOUR;
+		both(V207, line(PRODUCTION, "1", recent), line(PRODUCTION, "1", earlier));
+		assertThat(rig.rollback.refreshNow().status()).isEqualTo(Readiness.READY);
+
+		// same counts as before, one reading now at another time
+		InfluxServers.command("DELETE FROM \"" + PRODUCTION + "\" WHERE time = " + recent + "ms");
+		InfluxServers.write18(line(PRODUCTION, "1", recent + 1));
+		assertThat(rig.rollback.refreshNow().status()).isEqualTo(Readiness.NOT_READY);
+		InfluxServers.write18(line(PRODUCTION, "1", recent));
+		assertThat(rig.rollback.refreshNow().status()).isEqualTo(Readiness.READY);
+
+		// a late write into an hour verified before
+		write2(V207, line(PRODUCTION, "1", earlier + 5));
+		assertThat(rig.rollback.refreshNow().status()).isEqualTo(Readiness.NOT_READY);
+	}
+
+	@Test
+	void readingsDatedDaysAheadAreNotReadyBecauseOfTheClock() throws Exception {
+		Rig rig = new Rig(V207);
+		assertThat(rig.setup.ensureReady()).isTrue();
+		long now = System.currentTimeMillis() - 60_000;
+		both(V207, line(PRODUCTION, "1", now));
+		// only 2.x holds this one
+		write2(V207, line(PRODUCTION, "1", now + 2 * DAY));
+		InfluxRollbackService.Status status = rig.rollback.refreshNow();
+		assertThat(status.status()).as(status.reason()).isEqualTo(Readiness.NOT_READY);
+		assertThat(status.reason()).contains("clock");
+
+		InfluxServers.write18(line(PRODUCTION, "1", now + 2 * DAY));
+		status = rig.rollback.refreshNow();
+		assertThat(status.status()).as(status.reason()).isEqualTo(Readiness.NOT_READY);
+		assertThat(status.reason()).contains("clock");
+	}
+
+	@Test
+	void percentAndTimeLeftCountTheVerification() throws Exception {
+		Rig rig = new Rig(V207);
+		long end = hourStart() - HOUR;
+		List<String> lines = new ArrayList<>();
+		for (int i = 0; i < 6 * 24; i++) {
+			lines.add(line(PRODUCTION, "1", end - i * HOUR));
+		}
+		InfluxServers.write18(lines.toArray(String[]::new));
+		// the service reads the clock after every window, which is where the progress is sampled
+		List<InfluxMigrationService.Run> seen = new CopyOnWriteArrayList<>();
+		AtomicBoolean sampling = new AtomicBoolean();
+		rig.settings.setClock(new Clock() {
+			@Override
+			public ZoneId getZone() {
+				return ZoneOffset.UTC;
+			}
+
+			@Override
+			public Clock withZone(ZoneId zone) {
+				return this;
+			}
+
+			@Override
+			public Instant instant() {
+				if (rig.migration != null && Thread.currentThread().getName().equals("influx-migration") && sampling.compareAndSet(false, true)) {
+					sleep(300);
+					seen.add(rig.migration.run());
+					sampling.set(false);
+				}
+				return Instant.now();
+			}
+		});
+
+		rig.migrate();
+		seen.add(rig.migration.run());
+
+		assertThat(seen).extracting(InfluxMigrationService.Run::percent).isSorted();
+		assertThat(seen).allMatch(r -> r.percent() < 100 || r.state() == State.DONE);
+		assertThat(seen.getLast().percent()).isEqualTo(100);
+		List<InfluxMigrationService.Run> verifying = seen.stream().filter(r -> r.state() == State.VERIFYING).toList();
+		assertThat(verifying).isNotEmpty().allMatch(r -> r.pointsDone() == r.pointsTotal());
+		assertThat(verifying.getFirst().percent()).isBetween(50, 70);
+		assertThat(verifying.getFirst().estimatedSecondsLeft()).isPositive();
+		assertThat(verifying.getLast().percent()).isGreaterThan(verifying.getFirst().percent());
+	}
+
+	@Test
+	void aRefusedReadingDoesNotTakeItsBatchWithIt() throws Exception {
+		Rig rig = new Rig(V207);
+		long start = System.currentTimeMillis() - 60_000;
+		InfluxServers.write18("bad value=\"text\" " + start);
+		rig.sourceProxy.mode(Proxy.Mode.DOWN);
+		for (int i = 1; i <= 10; i++) {
+			List<Metric> metrics = new ArrayList<>(List.of(new Metric(PRODUCTION, BigDecimal.ONE)));
+			if (i == 5) {
+				metrics.add(new Metric("bad", BigDecimal.ONE));
+			}
+			rig.mirror.metricListener(new MetricCollectionEvent(this, LocalDateTime.ofInstant(Instant.ofEpochMilli(start + i), ZoneId.systemDefault()), metrics));
+		}
+		rig.sourceProxy.mode(Proxy.Mode.PASS);
+		rig.awaitQueueEmpty();
+
+		assertThat(InfluxServers.points(InfluxServers.v18()).get(PRODUCTION)).hasSize(10);
+		assertThat(rig.mirror.status().droppedReadings()).isEqualTo(1);
+		assertThat(rig.mirror.status().gapFrom()).isEqualTo(Instant.ofEpochMilli(start + 5));
+		assertThat(rig.mirror.status().gapTo()).isEqualTo(Instant.ofEpochMilli(start + 5));
+	}
+
+	private static void write2(String version, String... lines) {
+		InfluxServers.write(InfluxServers.v2(version), "autogen", lines);
+	}
+
+	private static void both(String version, String... lines) {
+		InfluxServers.write18(lines);
+		write2(version, lines);
 	}
 
 	@Test

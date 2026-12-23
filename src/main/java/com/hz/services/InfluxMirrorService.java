@@ -72,7 +72,8 @@ public class InfluxMirrorService implements DisposableBean {
 		// 25 hours of readings, and never less than at the default interval of 15 seconds
 		this.capacity = settings.getQueueCapacity() > 0 ? settings.getQueueCapacity()
 				: (int) Math.max(6000, Duration.ofHours(25).toMillis() / Math.max(1, properties.getRefreshSeconds()));
-		this.sender = Thread.ofVirtual().name("influx-mirror").start(this::send);
+		// Not a virtual thread, as those can be held up by others that wait inside a lock
+		this.sender = Thread.ofPlatform().daemon().name("influx-mirror").start(this::send);
 	}
 
 	// First of all listeners, so that a slow or failing output cannot hold it back
@@ -163,18 +164,30 @@ public class InfluxMirrorService implements DisposableBean {
 
 	private void send() {
 		Duration backoff = settings.getRetryBackoff();
+		int alone = 0;   // readings still to be sent one at a time, after their batch was refused
 		try {
 			while (true) {
-				List<Reading> batch = nextBatch();
+				List<Reading> batch = nextBatch(alone > 0 ? 1 : READINGS_PER_WRITE);
 				if (batch.isEmpty()) {
 					return;
 				}
 				try {
 					source.write(batch.stream().map(Reading::lines).collect(Collectors.joining("\n")));
 					remove(batch);
+					alone = Math.max(0, alone - batch.size());
 					backoff = settings.getRetryBackoff();
 				} catch (Exception e) {
-					failed(batch, e);
+					boolean refused = e instanceof InfluxHttpClient.InfluxException failure && failure.status == 400;
+					if (refused && batch.size() > 1) {
+						// Find the readings that are refused, so that only those are lost
+						alone = batch.size();
+						continue;
+					}
+					failed(batch, e, refused);
+					if (refused) {
+						alone = Math.max(0, alone - 1);
+						continue;
+					}
 					Thread.sleep(backoff);
 					backoff = backoff.multipliedBy(2);
 					if (backoff.compareTo(settings.getMirrorMaxBackoff()) > 0) {
@@ -187,7 +200,7 @@ public class InfluxMirrorService implements DisposableBean {
 		}
 	}
 
-	private List<Reading> nextBatch() throws InterruptedException {
+	private List<Reading> nextBatch(int limit) throws InterruptedException {
 		synchronized (queue) {
 			while (queue.isEmpty() && !closed) {
 				queue.wait();
@@ -195,7 +208,7 @@ public class InfluxMirrorService implements DisposableBean {
 			List<Reading> batch = new ArrayList<>();
 			if (!closed) {
 				Iterator<Reading> readings = queue.iterator();
-				while (readings.hasNext() && batch.size() < READINGS_PER_WRITE) {
+				while (readings.hasNext() && batch.size() < limit) {
 					batch.add(readings.next());
 				}
 			}
@@ -217,8 +230,7 @@ public class InfluxMirrorService implements DisposableBean {
 		}
 	}
 
-	private void failed(List<Reading> batch, Exception e) {
-		boolean refused = e instanceof InfluxHttpClient.InfluxException failure && failure.status == 400;
+	private void failed(List<Reading> batch, Exception e, boolean refused) {
 		synchronized (queue) {
 			lastError = e.getMessage();
 			// Sending it again cannot help, and would hold back everything behind it
@@ -229,7 +241,7 @@ public class InfluxMirrorService implements DisposableBean {
 			}
 			queue.notifyAll();
 		}
-		if (refused || System.nanoTime() - lastLog >= LOG_INTERVAL_NANOS) {
+		if (System.nanoTime() - lastLog >= LOG_INTERVAL_NANOS) {
 			lastLog = System.nanoTime();
 			log.error("Writing to the old InfluxDB server failed{}: {}", refused ? ", readings dropped" : ", will retry", e.getMessage());
 		}

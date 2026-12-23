@@ -190,7 +190,7 @@ dlmcpaul/enphasecollector
 ```
 
 ## Migrating from InfluxDB 1.8 to 2.x
-The application copies your history to InfluxDB 2.x and shows the progress on a Migration tab.  While you try 2.x it keeps writing every new reading to the old 1.8 server as well, so you can go back.  Nothing on the old server is changed or deleted by the migration.
+The application copies your history to InfluxDB 2.x and shows the progress on a Migration tab.  While you try 2.x it keeps writing every new reading to the old 1.8 server as well, so you can go back.  Readings already on the old server are never changed or deleted, only missing ones are added.
 
 ### 1. Prepare InfluxDB 2.x
 - Install InfluxDB 2.x next to the old server (a different host or port) and keep 1.8 running.
@@ -214,14 +214,14 @@ Write down the old values first, as you need them to go back.  Keep `SPRING_PROF
 Open the Migration tab, press **Check**, then **Start copy**.  You can close the page while it runs.  A restart stops the copy safely, and **Start copy** carries on.  The page lists anything that is not copied, such as other retention policies and measurements with tags.  The application's own statistics in `collectorStats` are not copied either.
 
 ### Going back
-You can go back at any time.
-1. Check that the Migration tab says **You can go back now**.  It compares the last 7 days.  **Complete the old server** compares everything and adds what the old server lacks.
+The box at the top of the Migration tab says whether you can go back right now.
+1. Check that the Migration tab says **You can go back now**.  It compares every reading of the last 7 days and, after a start, the number of readings per day before that.  **Copy missing readings back** compares everything and adds what the old server lacks.
 2. Set `ENVOY_INFLUXDBRESOURCE_HOST`, `_PORT`, `_USER` and `_PASSWORD` back to the old values and remove `ENVOY_INFLUXDBRESOURCE_TOKEN`, `_ORG` and `_RETENTIONDAYS`.
 3. Restart.
 
 If InfluxDB 2.x is broken or lost, do steps 2 and 3 at once.  To migrate again later, repeat from step 2 of the migration; only what 2.x lacks is copied.
 
-Readings waiting for an unreachable old server are held in memory and are lost by a restart.  The page then reports that the old server is not ready, and **Complete the old server** fills the gap from 2.x.
+Readings waiting for an unreachable old server are held in memory and are lost by a restart.  The page then reports that the old server is not ready, and **Copy missing readings back** fills the gap from 2.x.
 
 ### Ending the migration
 Keep the old server and its data until you are satisfied.  Then remove the `ENVOY_INFLUXDBMIGRATIONSOURCE_*` settings and restart.  The application stops writing to the old server, the Migration tab disappears, and going back would lose every reading collected from then on.

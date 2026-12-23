@@ -24,6 +24,7 @@ class InfluxHttpClient {
 
 	static final String DATABASE = "solardb";
 	static final String RETENTION_POLICY = "autogen";
+	static final String TARGET = "InfluxDB 2.x";   // how error messages name the 2.x server
 	private static final int ERROR_LENGTH = 500;
 	private static final int DEFAULT_PORT = 8086;
 
@@ -57,7 +58,7 @@ class InfluxHttpClient {
 	// The 2.x server
 	static InfluxHttpClient target(EnphaseCollectorProperties properties, InfluxMigrationSettings settings, Duration timeout) {
 		EnphaseCollectorProperties.InfluxResource target = properties.getInfluxdbResource();
-		return new InfluxHttpClient("InfluxDB 2.x", target.getUrl(), "Token " + target.getToken(), target.getToken(), settings.getConnectTimeout(), timeout);
+		return new InfluxHttpClient(TARGET, target.getUrl(), "Token " + target.getToken(), target.getToken(), settings.getConnectTimeout(), timeout);
 	}
 
 	static int sourcePort(EnphaseCollectorProperties.ProtectedHTTPResource source) {
@@ -108,6 +109,16 @@ class InfluxHttpClient {
 			throw failure(400, result.path("error").asText());
 		}
 		return result.path("series");
+	}
+
+	// How long solardb keeps data, zero meaning forever, or null without the retention policy
+	Duration retention() throws IOException {
+		for (JsonNode row : query("SHOW RETENTION POLICIES ON " + identifier(DATABASE)).path(0).path("values")) {
+			if (RETENTION_POLICY.equals(row.path(0).asText())) {
+				return Duration.parse("PT" + row.path(1).asText());
+			}
+		}
+		return null;
 	}
 
 	// Lines carry millisecond timestamps

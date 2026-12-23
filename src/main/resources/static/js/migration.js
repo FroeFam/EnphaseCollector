@@ -9,6 +9,15 @@ function setupMigration(contextPath) {
     const AFTER_FAILURE = 5000;
     const STALLED_SECONDS = 60;
     const ACTIVE = ["CHECKING", "RUNNING", "VERIFYING"];
+    // Why something is not copied, in plain words.  A reason not listed here is shown as the server gives it.
+    const NOT_COPIED = {
+        "has tags": "this application did not write it: it has tags, extra labels this application never adds",
+        "has fields other than a float named value": "this application did not write it: its data is not a single decimal number",
+        "name contains control characters": "this application did not write it: the name holds characters it never uses",
+        "name cannot be written in line protocol": "its name cannot be written to InfluxDB",
+        "no readable data in retention policy autogen": "it is listed, but no readable data was found",
+        "retention policy other than autogen": "a separate retention policy, which this application does not write to"
+    };
     const METRIC_STATES = {
         WAITING: ["fa-clock has-text-grey", "waiting"],
         COPYING: ["fa-sync has-text-info", "copying"],
@@ -23,9 +32,13 @@ function setupMigration(contextPath) {
     };
 
     const element = (id) => document.getElementById(id);
-    const buttons = [element("mig-check-button"), element("mig-start-button"), element("mig-repair-button")];
+    const checkButton = element("mig-check-button");
+    const startButton = element("mig-start-button");
+    const repairButton = element("mig-repair-button");
+    const buttons = [checkButton, startButton, repairButton];
 
     let timer = null;
+    let latest = null;      // the last status, which decides the primary button
     let sent = 0;           // requests are numbered so that a late answer never replaces a newer one
     let applied = 0;
     let posting = false;
@@ -79,15 +92,50 @@ function setupMigration(contextPath) {
         return parts.join(" ");
     }
 
+    function fillList(id, values) {
+        const target = element(id);
+        const same = target.children.length === values.length &&
+            values.every((value, index) => target.children[index].textContent === value);
+        if (!same) {
+            target.replaceChildren(...values.map((value) => make("li", value)));
+        }
+    }
+
+    function readingsMissing(rollback) {
+        return Boolean(rollback.from) || /lacks readings|not written|still waiting/i.test(rollback.reason || "");
+    }
+
+    // The one action that fits the state, or none
+    function primaryButton() {
+        const {run, rollback, check} = latest;
+        if (rollback.status === "NOT_READY" && readingsMissing(rollback)) {
+            return repairButton;
+        }
+        if (run.state === "FAILED") {
+            if (check && !check.ok) {
+                return checkButton;
+            }
+            return run.direction === "COPY" ? startButton : null;
+        }
+        if (run.state === "READY") {
+            return startButton;
+        }
+        return run.state === "IDLE" ? checkButton : null;
+    }
+
     function renderButtons() {
+        const disabled = offline || posting || busy;
+        const primary = disabled || !latest ? null : primaryButton();
         buttons.forEach((button) => {
-            button.disabled = offline || posting || busy;
+            button.disabled = disabled;
+            button.classList.toggle("is-primary", button === primary);
         });
     }
 
     function renderReadiness(state) {
         const [colour, icon, title] = READINESS[state];
-        element("mig-rollback").className = "notification " + colour;
+        const classes = element("mig-rollback").classList;
+        ["is-success", "is-warning", "is-light"].forEach((name) => classes.toggle(name, colour.split(" ").includes(name)));
         element("mig-rollback").dataset.status = state;
         element("mig-rollback-icon").className = "fas " + icon;
         text("mig-rollback-title", title);
@@ -114,11 +162,11 @@ function setupMigration(contextPath) {
             return "checking both servers";
         case "RUNNING":
         case "VERIFYING":
-            return repair ? "completing the old server" : "copying history to InfluxDB 2.x";
+            return repair ? "copying missing readings back" : "copying history to InfluxDB 2.x";
         case "READY":
             return "the check passed, nothing is being copied";
         case "DONE":
-            return repair ? "the old server has been completed" : "done, your history is on InfluxDB 2.x";
+            return repair ? "done, missing readings are back on the old server" : "done, your history is on InfluxDB 2.x";
         case "FAILED":
             return "stopped with an error";
         default:
@@ -144,21 +192,39 @@ function setupMigration(contextPath) {
         text("mig-target-info", info(check && check.targetVersion, check && check.targetRetentionDays));
     }
 
-    function renderCheck(check) {
-        show("mig-check", Boolean(check));
-        if (!check) {
+    function renderError(run, check) {
+        const failedCheck = Boolean(check) && !check.ok;
+        show("mig-error", run.state === "FAILED");
+        if (run.state !== "FAILED") {
             return;
         }
-        element("mig-check").classList.toggle("is-success", check.ok);
-        element("mig-check").classList.toggle("is-danger", !check.ok);
-        element("mig-check-icon").className = "fas " + (check.ok ? "fa-check-circle" : "fa-times-circle");
-        text("mig-check-title", check.ok ? "Check passed" : "The check found problems");
-        element("mig-problems").replaceChildren(...check.problems.map((problem) => make("li", problem)));
-        show("mig-not-copied", check.notCopied.length > 0);
-        element("mig-not-copied-list").replaceChildren(
-            ...check.notCopied.map((item) => make("li", item.name + " (" + item.reason + ")")));
+        text("mig-error-title", failedCheck ? "The check found problems. Nothing was copied." :
+            "It stopped with an error. Collecting readings carries on. You can start again.");
+        fillList("mig-problems", failedCheck ? check.problems : []);
+        show("mig-problems", failedCheck);
+        text("mig-error-text", failedCheck ? "" : run.error || "");
+        show("mig-error-text", !failedCheck);
     }
 
+    // Open while it is the news, one quiet line once a copy has started
+    function renderCheck(run, check) {
+        show("mig-check", Boolean(check) && check.ok);
+        if (!check || !check.ok) {
+            return;
+        }
+        const details = element("mig-check");
+        const mode = run.state === "READY" ? "news" : "quiet";
+        if (details.dataset.mode !== mode) {
+            details.dataset.mode = mode;
+            details.open = mode === "news";
+            ["notification", "is-success", "is-light"].forEach((name) => details.classList.toggle(name, mode === "news"));
+        }
+        const left = check.notCopied.length;
+        text("mig-not-copied-count", left > 0 ? "(" + number(left) + " not copied)" : "");
+        show("mig-not-copied", left > 0);
+        show("mig-all-copied", left === 0);
+        fillList("mig-not-copied-list", check.notCopied.map((item) => item.name + ": " + (NOT_COPIED[item.reason] || item.reason)));
+    }
     function renderProgress(run) {
         const active = ACTIVE.includes(run.state);
         show("mig-progress", active || run.metricsTotal > 0);
@@ -169,12 +235,12 @@ function setupMigration(contextPath) {
         const repair = run.direction === "REPAIR";
         const steps = {
             CHECKING: "Checking both servers",
-            RUNNING: repair ? "Completing the old server: copying" : "Copying to InfluxDB 2.x",
+            RUNNING: repair ? "Copying missing readings back" : "Copying to InfluxDB 2.x",
             VERIFYING: "Verifying what was copied",
-            DONE: repair ? "Finished completing the old server" : "Finished copying to InfluxDB 2.x",
+            DONE: repair ? "Finished copying missing readings back" : "Finished copying to InfluxDB 2.x",
             FAILED: "Stopped before the end"
         };
-        text("mig-step", steps[run.state] || "Waiting");
+        text("mig-step", stalled ? "No progress at the moment" : steps[run.state] || "Waiting");
         text("mig-percent", run.percent);
         const bar = element("mig-bar");
         let colour = "is-primary";
@@ -212,8 +278,8 @@ function setupMigration(contextPath) {
         symbol.setAttribute("aria-hidden", "true");
         state.className = "nowrap-whitespace";
         state.append(symbol, document.createElement("span"));
-        const points = make("td", "", "has-text-right nowrap-whitespace");
-        points.append(document.createElement("span"), make("span", "", "is-hidden-mobile"));
+        const points = make("td", "", "has-text-right");
+        points.append(make("span", "", "nowrap-whitespace"), document.createTextNode(" "), make("span", "", "nowrap-whitespace"));
         row.append(document.createElement("td"), state, points);
         return row;
     }
@@ -239,7 +305,7 @@ function setupMigration(contextPath) {
                 state.firstChild.className = symbol;
             }
             [[name, metric.name], [state.lastChild, label], [points.firstChild, number(metric.pointsDone)],
-                [points.lastChild, " of " + number(metric.pointsTotal)]].forEach(([cell, value]) => {
+                [points.lastChild, "of " + number(metric.pointsTotal)]].forEach(([cell, value]) => {
                 if (cell.textContent !== value) {
                     cell.textContent = value;
                 }
@@ -250,6 +316,7 @@ function setupMigration(contextPath) {
             .map((label) => counts[label] + " " + label)
             .join(", "));
     }
+
     function render(status) {
         const run = status.run;
         const active = ACTIVE.includes(run.state);
@@ -258,6 +325,7 @@ function setupMigration(contextPath) {
         }
         busy = active;
         offline = false;
+        latest = status;
         fast = active || status.rollback.status === "CHECKING";
 
         show("mig-offline", false);
@@ -265,10 +333,8 @@ function setupMigration(contextPath) {
         text("mig-now-percent", run.state === "RUNNING" || run.state === "VERIFYING" ? ", " + run.percent + " percent" : "");
         renderRollback(status.rollback, status.mirror);
         renderServers(status);
-        renderCheck(status.check);
-        // Problems of a failed check are already listed
-        show("mig-error", run.state === "FAILED" && (!status.check || status.check.ok));
-        text("mig-error-text", run.error || "");
+        renderError(run, status.check);
+        renderCheck(run, status.check);
         renderProgress(run);
         renderMetrics(run.metrics);
         show("mig-next", run.state === "DONE" && run.direction === "COPY");

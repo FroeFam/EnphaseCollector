@@ -76,6 +76,7 @@ public class InfluxMigrationService implements DisposableBean {
 		private long last;
 		private long total;
 		private long done;
+		private long verified;
 		private MetricState state = MetricState.WAITING;
 
 		Item(String name) {
@@ -149,12 +150,15 @@ public class InfluxMigrationService implements DisposableBean {
 	public synchronized Run run() {
 		long total = items.stream().mapToLong(i -> i.total).sum();
 		long done = items.stream().mapToLong(i -> i.done).sum();
-		int percent = total == 0 ? (state == State.DONE ? 100 : 0) : (int) Math.min(100, done * 100 / total);
+		// Copying and verifying each count for half of the work, and only a finished run is at 100
+		long work = 2 * total;
+		long workDone = done + items.stream().mapToLong(i -> i.verified).sum();
+		int percent = state == State.DONE ? 100 : total == 0 ? 0 : (int) Math.min(99, workDone * 100 / work);
 		Instant end = finishedAt != null ? finishedAt : settings.getClock().instant();
 		long elapsed = startedAt == null ? 0 : Duration.between(startedAt, end).toSeconds();
 		Long left = null;
-		if ((state == State.RUNNING || state == State.VERIFYING) && done > 0) {
-			left = Duration.between(copyStartedAt, end).toMillis() * (total - done) / done / 1000;
+		if ((state == State.RUNNING || state == State.VERIFYING) && workDone > 0) {
+			left = Math.max(1, Duration.between(copyStartedAt, end).toMillis() * (work - workDone) / workDone / 1000);
 		}
 		return new Run(state, direction, error, startedAt, finishedAt, lastProgressAt, percent, done, total, pointsWritten,
 				current == null ? null : current.name,
@@ -183,7 +187,7 @@ public class InfluxMigrationService implements DisposableBean {
 		items = List.of();
 		current = null;
 		check = null;
-		worker = Thread.ofVirtual().name("influx-migration").unstarted(() -> execute(requested, copy));
+		worker = Thread.ofPlatform().daemon().name("influx-migration").unstarted(() -> execute(requested, copy));
 		worker.start();
 		return true;
 	}
@@ -242,7 +246,7 @@ public class InfluxMigrationService implements DisposableBean {
 		List<String> measurements = List.of();
 		if (problems.isEmpty()) {
 			influxDBSetup.ensureReady();
-			sourceRetention = sourceRetention();
+			sourceRetention = retry(source::retention);
 			if (sourceRetention == null) {
 				problems.add("The old server has no retention policy %s in database %s.".formatted(RETENTION_POLICY, DATABASE));
 			}
@@ -307,15 +311,6 @@ public class InfluxMigrationService implements DisposableBean {
 			}
 		}
 		return false;
-	}
-
-	private Duration sourceRetention() throws IOException, InterruptedException {
-		for (JsonNode row : retry(() -> source.query("SHOW RETENTION POLICIES ON " + identifier(DATABASE))).path(0).path("values")) {
-			if (RETENTION_POLICY.equals(row.path(0).asText())) {
-				return Duration.parse("PT" + row.path(1).asText());
-			}
-		}
-		return null;
 	}
 
 	// The bucket that writes to solardb/autogen reach, an explicit mapping winning over a virtual one
@@ -408,7 +403,6 @@ public class InfluxMigrationService implements DisposableBean {
 		long total = frozen.stream().mapToLong(i -> i.total).sum();
 		log.info("InfluxDB {} started: {} points in {} metrics", requested, total, frozen.size());
 
-		long done = 0;
 		int logged = 0;
 		for (Item item : frozen) {
 			synchronized (this) {
@@ -419,35 +413,33 @@ public class InfluxMigrationService implements DisposableBean {
 			for (long start = item.first; start <= item.last; start += WINDOW_MILLIS) {
 				long points = copyWindow(requested, origin, destination, plan, item, start);
 				synchronized (this) {
-					long added = Math.min(points, item.total - item.done);
-					item.done += added;
-					done += added;
+					item.done += Math.min(points, item.total - item.done);
 					lastProgressAt = settings.getClock().instant();
 				}
-				int tenth = total == 0 ? 10 : (int) (done * 10 / total);
-				if (tenth > logged && tenth < 10) {
-					logged = tenth;
-					log.info("InfluxDB {}: {} percent", requested, tenth * 10);
-				}
+				logged = logProgress(requested, logged);
 			}
 			synchronized (this) {
 				state = State.VERIFYING;
 				// Points that expired during the run can no longer be read
-				done += item.total - item.done;
 				item.done = item.total;
 			}
 			for (long start = item.first; start <= item.last; start += WINDOW_MILLIS) {
-				if (!verifyWindow(requested, origin, destination, plan, item, start)) {
+				long points = verifyWindow(requested, origin, destination, plan, item, start);
+				if (points < 0) {
 					copyWindow(requested, origin, destination, plan, item, start);
-					if (!verifyWindow(requested, origin, destination, plan, item, start)) {
+					points = verifyWindow(requested, origin, destination, plan, item, start);
+					if (points < 0) {
 						throw new IOException("Verification of %s failed for the day starting %s".formatted(item.name, Instant.ofEpochMilli(start)));
 					}
 				}
 				synchronized (this) {
+					item.verified += Math.min(points, item.total - item.verified);
 					lastProgressAt = settings.getClock().instant();
 				}
+				logged = logProgress(requested, logged);
 			}
 			synchronized (this) {
+				item.verified = item.total;
 				item.state = MetricState.VERIFIED;
 			}
 		}
@@ -458,6 +450,15 @@ public class InfluxMigrationService implements DisposableBean {
 		rollback.invalidate();
 		finish(State.DONE, null);
 		log.info("InfluxDB {} finished: {} points verified, {} written", requested, total, run().pointsWritten());
+	}
+
+	// Logs every 10 percent, and returns the last tenth logged
+	private int logProgress(Direction requested, int logged) {
+		int tenth = run().percent() / 10;
+		if (tenth > logged) {
+			log.info("InfluxDB {}: {} percent", requested, tenth * 10);
+		}
+		return Math.max(tenth, logged);
 	}
 
 	// Returns the number of points the origin holds in the window
@@ -489,17 +490,19 @@ public class InfluxMigrationService implements DisposableBean {
 		return wanted.size();
 	}
 
-	private boolean verifyWindow(Direction requested, InfluxHttpClient origin, InfluxHttpClient destination, Plan plan, Item item, long start)
+	// Returns the number of points the origin holds in the window, or -1 when the destination lacks one
+	private long verifyWindow(Direction requested, InfluxHttpClient origin, InfluxHttpClient destination, Plan plan, Item item, long start)
 			throws IOException, InterruptedException {
 		long end = Math.min(start + WINDOW_MILLIS - 1, item.last);
 		Map<Long, BigDecimal> wanted = retry(() -> read(origin, item.name, start, end));
 		if (wanted.isEmpty()) {
-			return true;
+			return 0;
 		}
 		Map<Long, BigDecimal> present = retry(() -> read(destination, item.name, start, end));
 		long expired = expiredBefore(plan);
-		return wanted.entrySet().stream()
+		boolean complete = wanted.entrySet().stream()
 				.allMatch(point -> point.getKey() < expired || matches(requested, present, point.getKey(), point.getValue()));
+		return complete ? wanted.size() : -1;
 	}
 
 	// COPY wants equal values.  REPAIR never changes a point the old server has.

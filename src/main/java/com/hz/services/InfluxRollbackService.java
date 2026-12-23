@@ -14,10 +14,17 @@ import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.NavigableMap;
+import java.util.NavigableSet;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.stream.Collectors;
 
 import static com.hz.configuration.Profiles.INFLUXDB;
 import static com.hz.services.InfluxHttpClient.DATABASE;
@@ -34,14 +41,24 @@ import static com.hz.services.InfluxHttpClient.identifier;
 public class InfluxRollbackService {
 
 	private static final Duration COMPARED = Duration.ofDays(7);
+	// Compared again every time, as the gateway clock is off by minutes and late writes happen
+	private static final Duration RECHECKED = Duration.ofHours(3);
+	// Readings this close to the end of the retention time are left out, as 'Copy missing readings back' leaves them out
+	private static final Duration EXPIRY_MARGIN = Duration.ofHours(1);
+	private static final long HOUR = Duration.ofHours(1).toMillis();
+	private static final long DAY = Duration.ofDays(1).toMillis();
+	private static final int HOURS_PER_READ = 24;
 	private static final Duration STUCK = Duration.ofSeconds(30);
 	// Reading times come from the gateway clock, which may be minutes ahead of or behind this one
 	private static final Duration MINIMUM_RECENT = Duration.ofMinutes(10);
-	// Explicit, as InfluxQL otherwise ends a GROUP BY time() at now() and hides readings with later times
 	private static final Duration AHEAD = Duration.ofDays(1);
 	private static final String ALL_MEASUREMENTS = identifier(InfluxHttpClient.RETENTION_POLICY) + "./.*/";
 
 	public enum Readiness { CHECKING, READY, NOT_READY }
+
+	// The counts per metric of an hour on 2.x and on the old server
+	private record Counts(Map<String, Long> expected, Map<String, Long> held) {
+	}
 
 	// from and to give the affected time range, when there is one
 	public record Status(Readiness status, String reason, @JsonFormat(shape = JsonFormat.Shape.STRING) Instant from, @JsonFormat(shape = JsonFormat.Shape.STRING) Instant to, @JsonFormat(shape = JsonFormat.Shape.STRING) Instant newestReading, @JsonFormat(shape = JsonFormat.Shape.STRING) Instant checkedAt) {
@@ -52,6 +69,13 @@ public class InfluxRollbackService {
 	private final Duration recent;
 	private final InfluxHttpClient source;
 	private final InfluxHttpClient target;
+	// Comparing reads much more than the other requests, so it may take longer
+	private final InfluxHttpClient compareSource;
+	private final InfluxHttpClient compareTarget;
+	// What earlier comparisons found, forgotten by a restart.  Guarded by verified.
+	private final NavigableMap<Long, Counts> verified = new TreeMap<>();       // complete hours, by start
+	private final NavigableMap<Long, Long> incomplete = new TreeMap<>();       // start and end of ranges
+	private Instant comparedAt;
 	private volatile Status last = new Status(Readiness.CHECKING, "Not checked yet", null, null, null, null);
 	private volatile boolean stale = true;
 	private Thread refresher;
@@ -68,6 +92,8 @@ public class InfluxRollbackService {
 		this.recent = intervals.compareTo(MINIMUM_RECENT) > 0 ? intervals : MINIMUM_RECENT;
 		this.source = InfluxHttpClient.source(properties, settings, settings.getMirrorTimeout());
 		this.target = InfluxHttpClient.target(properties, settings, settings.getMirrorTimeout());
+		this.compareSource = InfluxHttpClient.source(properties, settings, settings.getCopyTimeout());
+		this.compareTarget = InfluxHttpClient.target(properties, settings, settings.getCopyTimeout());
 	}
 
 	// Never blocks.  The check runs in the background, at most once per refresh time.
@@ -76,7 +102,7 @@ public class InfluxRollbackService {
 		boolean old = stale || cached.checkedAt() == null
 				|| !settings.getClock().instant().isBefore(cached.checkedAt().plus(settings.getRollbackRefresh()));
 		if (old && (refresher == null || !refresher.isAlive())) {
-			refresher = Thread.ofVirtual().name("influx-rollback").start(this::refresh);
+			refresher = Thread.ofPlatform().daemon().name("influx-rollback").start(this::refresh);
 		}
 		if (cached.status() != Readiness.READY) {
 			return cached;
@@ -107,7 +133,9 @@ public class InfluxRollbackService {
 		stale = false;
 		Instant now = settings.getClock().instant();
 		try {
-			last = evaluate(now);
+			synchronized (verified) {
+				last = evaluate(now);
+			}
 		} catch (InterruptedException e) {
 			Thread.currentThread().interrupt();
 		} catch (Exception e) {
@@ -125,9 +153,12 @@ public class InfluxRollbackService {
 			if (!hasDatabase()) {
 				return notReady("The old server has no database " + DATABASE + ", or the user may not read it", null, null, null, now);
 			}
-			newest = newestReading();
+			newest = edge(source, "DESC");
 		} catch (IOException e) {
 			return notReady("The old server does not answer. " + e.getMessage(), null, null, null, now);
+		}
+		if (newest != null && newest.isAfter(now.plus(AHEAD))) {
+			return clockWrong(newest, now);
 		}
 		if (newest == null || newest.isBefore(now.minus(recent))) {
 			mirror.awaitEmpty(settings.getDrainWait());
@@ -135,55 +166,174 @@ public class InfluxRollbackService {
 			return queue.queuedReadings() > 0 || queue.gapFrom() != null ? mirrorProblem(queue, newest, now)
 					: notReady("The newest reading on the old server is not recent", newest, null, newest, now);
 		}
-		return compare(newest, now);
+		try {
+			return compare(newest, now);
+		} catch (IOException e) {
+			// The message starts with the name of the server that failed
+			String reason = e.getMessage().startsWith(InfluxHttpClient.TARGET)
+					? "Cannot compare with InfluxDB 2.x. If it is lost, restore the old settings now. " : "The old server does not answer. ";
+			return notReady(reason + e.getMessage(), null, null, newest, now);
+		}
 	}
 
 	private Status mirrorProblem(InfluxMirrorService.Status queue, Instant newest, Instant checked) {
 		if (queue.gapFrom() != null) {
-			return notReady("Readings were not written to the old server. Run 'Complete the old server'.", queue.gapFrom(), queue.gapTo(), newest, checked);
+			return notReady("Readings were not written to the old server. Run 'Copy missing readings back'.", queue.gapFrom(), queue.gapTo(), newest, checked);
 		}
 		String why = queue.lastError() == null ? "" : " " + queue.lastError();
 		return notReady(queue.queuedReadings() + " readings are still waiting to be written to the old server." + why,
 				queue.oldestQueued(), null, newest, checked);
 	}
 
-	// In every hour of the last days the old server must hold at least as many points per metric as 2.x
-	private Status compare(Instant newest, Instant now) throws InterruptedException {
-		Instant start = now.minus(COMPARED).truncatedTo(ChronoUnit.HOURS);
-		String query = "SELECT count(\"value\") FROM " + ALL_MEASUREMENTS + " WHERE time >= " + start.toEpochMilli()
-				+ "ms AND time <= " + now.plus(AHEAD).toEpochMilli() + "ms GROUP BY time(1h) fill(none)";
-		Map<String, Long> expected;
-		Map<String, Long> actual;
-		try {
-			expected = hourlyCounts(target, query);
-		} catch (IOException e) {
-			return notReady("Cannot compare with InfluxDB 2.x. If it is lost, restore the old settings now. " + e.getMessage(), null, null, newest, now);
+	// The last days are compared by timestamps, what is older by daily counts when first checked after a start.
+	// A range found incomplete stays compared until it is complete.
+	private Status compare(Instant newest, Instant now) throws IOException, InterruptedException {
+		Instant newestOnTarget = edge(compareTarget, "DESC");
+		if (newestOnTarget != null && newestOnTarget.isAfter(now.plus(AHEAD))) {
+			return clockWrong(newest, now);
 		}
-		// Whatever 2.x was just seen to hold was queued for the old server before, so it is there once the queue is empty
+		Duration retention = compareSource.retention();
+		if (retention == null) {
+			return notReady("The old server has no retention policy " + InfluxHttpClient.RETENTION_POLICY, null, null, newest, now);
+		}
+		// What the old server no longer keeps cannot be completed
+		long kept = retention.isZero() ? 0 : now.minus(retention).plus(EXPIRY_MARGIN).toEpochMilli();
+		// Reaches back to the last comparison, so that no time passes between two of them uncompared
+		Instant since = comparedAt == null || comparedAt.isAfter(now) ? now : comparedAt;
+		long recentStart = Math.max(kept, since.minus(COMPARED).truncatedTo(ChronoUnit.HOURS).toEpochMilli());
+		long end = now.plus(AHEAD).toEpochMilli() + 1;
+
+		NavigableMap<Long, Map<String, Long>> expected = counts(compareTarget, recentStart, end, HOUR);
+		NavigableMap<Long, Map<String, Long>> held = counts(compareSource, recentStart, end, HOUR);
+		long recheck = now.minus(RECHECKED).truncatedTo(ChronoUnit.HOURS).toEpochMilli();
+		List<Long> unverified = expected.keySet().stream()
+				.filter(hour -> hour >= recheck || !new Counts(expected.get(hour), held.getOrDefault(hour, Map.of())).equals(verified.get(hour)))
+				.toList();
+		verified.headMap(recentStart).clear();
+		incomplete.tailMap(recentStart).keySet().removeIf(hour -> !expected.containsKey(hour));
+
+		Set<String> metrics = new HashSet<>();
+		for (int first = 0; first < unverified.size(); ) {
+			long from = unverified.get(first);
+			int next = first + 1;
+			while (next < unverified.size() && unverified.get(next) == unverified.get(next - 1) + HOUR && next - first < HOURS_PER_READ) {
+				next++;
+			}
+			long to = unverified.get(next - 1) + HOUR;
+			Map<String, NavigableSet<Long>> wanted = timestamps(compareTarget, from, to);
+			Status trouble = drain(newest, now);
+			if (trouble != null) {
+				return trouble;
+			}
+			Map<String, NavigableSet<Long>> present = timestamps(compareSource, from, to);
+			for (long hour : unverified.subList(first, next)) {
+				Set<String> lacking = lacking(wanted, present, expected.get(hour), hour, hour + HOUR);
+				if (lacking.isEmpty()) {
+					incomplete.remove(hour);
+					verified.put(hour, new Counts(expected.get(hour), held.getOrDefault(hour, Map.of())));
+				} else {
+					metrics.addAll(lacking);
+					incomplete.put(hour, hour + HOUR);
+					verified.remove(hour);
+				}
+			}
+			first = next;
+		}
+		Status trouble = drain(newest, now);
+		if (trouble != null) {
+			return trouble;
+		}
+
+		// Ranges found incomplete earlier that are no longer among the recent hours
+		for (Map.Entry<Long, Long> range : List.copyOf(incomplete.headMap(recentStart).entrySet())) {
+			long from = Math.max(kept, range.getKey());
+			long to = range.getValue();
+			Set<String> lacking = from < to ? compareRange(from, to) : Set.of();
+			if (lacking.isEmpty()) {
+				incomplete.remove(range.getKey());
+			} else {
+				metrics.addAll(lacking);
+			}
+		}
+
+		if (comparedAt == null) {
+			compareDays(kept, recentStart, metrics);
+		}
+		comparedAt = now;
+
+		if (!incomplete.isEmpty()) {
+			return notReady("The old server lacks readings of %d metrics. Run 'Copy missing readings back'.".formatted(metrics.size()),
+					Instant.ofEpochMilli(incomplete.firstKey()), Instant.ofEpochMilli(Collections.max(incomplete.values())), newest, now);
+		}
+		return new Status(Readiness.READY, "The old server holds every reading of the last 7 days and as many per day before that. "
+				+ "'Copy missing readings back' compares everything.", null, null, newest, now);
+	}
+
+	// Everything older than the hours compared by timestamps
+	private void compareDays(long kept, long before, Set<String> metrics) throws IOException {
+		Instant oldest = edge(compareTarget, "ASC");
+		if (oldest == null) {
+			return;
+		}
+		long start = Math.max(kept, oldest.toEpochMilli());
+		if (start >= before) {
+			return;
+		}
+		NavigableMap<Long, Map<String, Long>> expected = counts(compareTarget, start, before, DAY);
+		NavigableMap<Long, Map<String, Long>> actual = counts(compareSource, start, before, DAY);
+		expected.forEach((day, byMetric) -> byMetric.forEach((metric, count) -> {
+			if (actual.getOrDefault(day, Map.of()).getOrDefault(metric, 0L) < count) {
+				metrics.add(metric);
+				incomplete.put(Math.max(day, start), Math.min(day + DAY, before));
+			}
+		}));
+	}
+
+	// The metrics of which the old server lacks readings.  Counts first, as they are cheap.
+	private Set<String> compareRange(long from, long to) throws IOException {
+		Map<String, Long> expected = total(counts(compareTarget, from, to, DAY));
+		Map<String, Long> actual = total(counts(compareSource, from, to, DAY));
+		Set<String> fewer = expected.keySet().stream()
+				.filter(metric -> actual.getOrDefault(metric, 0L) < expected.get(metric))
+				.collect(Collectors.toSet());
+		if (!fewer.isEmpty()) {
+			return fewer;
+		}
+		return lacking(timestamps(compareTarget, from, to), timestamps(compareSource, from, to), expected, from, to);
+	}
+
+	private Map<String, Long> total(Map<Long, Map<String, Long>> counts) {
+		Map<String, Long> result = new HashMap<>();
+		counts.values().forEach(byMetric -> byMetric.forEach((metric, count) -> result.merge(metric, count, Long::sum)));
+		return result;
+	}
+
+	// The metrics with a timestamp on 2.x that the old server does not have.  expected holds the counts on 2.x.
+	private Set<String> lacking(Map<String, NavigableSet<Long>> wanted, Map<String, NavigableSet<Long>> present, Map<String, Long> expected,
+			long from, long to) throws IOException {
+		Set<String> result = new HashSet<>();
+		for (Map.Entry<String, Long> metric : expected.entrySet()) {
+			NavigableSet<Long> times = wanted.getOrDefault(metric.getKey(), Collections.emptyNavigableSet()).subSet(from, true, to, false);
+			if (times.size() < metric.getValue()) {
+				throw new IOException(InfluxHttpClient.TARGET + ": read only %d of %d points".formatted(times.size(), metric.getValue()));
+			}
+			if (!present.getOrDefault(metric.getKey(), Collections.emptyNavigableSet()).containsAll(times)) {
+				result.add(metric.getKey());
+			}
+		}
+		return result;
+	}
+
+	// Whatever 2.x was just seen to hold was queued for the old server before, so it is there once the queue is empty
+	private Status drain(Instant newest, Instant now) throws InterruptedException {
 		mirror.awaitEmpty(settings.getDrainWait());
 		InfluxMirrorService.Status queue = mirror.status();
-		if (queue.queuedReadings() > 0 || queue.gapFrom() != null) {
-			return mirrorProblem(queue, newest, now);
-		}
-		try {
-			actual = hourlyCounts(source, query);
-		} catch (IOException e) {
-			return notReady("The old server does not answer. " + e.getMessage(), null, null, newest, now);
-		}
-		TreeSet<Long> hours = new TreeSet<>();
-		Set<String> metrics = new TreeSet<>();
-		expected.forEach((key, count) -> {
-			if (actual.getOrDefault(key, 0L) < count) {
-				int split = key.indexOf(' ');
-				hours.add(Long.parseLong(key.substring(0, split)));
-				metrics.add(key.substring(split + 1));
-			}
-		});
-		if (!hours.isEmpty()) {
-			return notReady("The old server lacks readings of %d metrics. Run 'Complete the old server'.".formatted(metrics.size()),
-					Instant.ofEpochMilli(hours.first()), Instant.ofEpochMilli(hours.last()).plus(1, ChronoUnit.HOURS), newest, now);
-		}
-		return new Status(Readiness.READY, "The old server holds every reading of the last 7 days. 'Complete the old server' compares everything.", null, null, newest, now);
+		return queue.queuedReadings() > 0 || queue.gapFrom() != null ? mirrorProblem(queue, newest, now) : null;
+	}
+
+	private Status clockWrong(Instant newest, Instant now) {
+		return notReady("The newest reading is dated more than a day ahead of this server. Check the clock of the gateway and of this server.",
+				null, null, newest, now);
 	}
 
 	private Status notReady(String reason, Instant from, Instant to, Instant newest, Instant checked) {
@@ -199,22 +349,41 @@ public class InfluxRollbackService {
 		return false;
 	}
 
-	private Instant newestReading() throws IOException {
-		long newest = Long.MIN_VALUE;
-		for (JsonNode series : source.query("SELECT \"value\" FROM " + ALL_MEASUREMENTS + " ORDER BY time DESC LIMIT 1")) {
-			newest = Math.max(newest, series.path("values").path(0).path(0).asLong(Long.MIN_VALUE));
+	private Instant edge(InfluxHttpClient server, String order) throws IOException {
+		Long edge = null;
+		for (JsonNode series : server.query("SELECT \"value\" FROM " + ALL_MEASUREMENTS + " ORDER BY time " + order + " LIMIT 1")) {
+			long time = series.path("values").path(0).path(0).asLong();
+			if (edge == null || (order.equals("ASC") ? time < edge : time > edge)) {
+				edge = time;
+			}
 		}
-		return newest == Long.MIN_VALUE ? null : Instant.ofEpochMilli(newest);
+		return edge == null ? null : Instant.ofEpochMilli(edge);
 	}
 
-	// Keyed by "hour metric"
-	private Map<String, Long> hourlyCounts(InfluxHttpClient server, String query) throws IOException {
-		Map<String, Long> counts = new HashMap<>();
+	private String between(long from, long to) {
+		// Explicit, as InfluxQL otherwise ends a GROUP BY time() at now() and hides readings with later times
+		return " WHERE time >= " + from + "ms AND time < " + to + "ms";
+	}
+
+	// Counts per metric, by the start of the hour or day
+	private NavigableMap<Long, Map<String, Long>> counts(InfluxHttpClient server, long from, long to, long bucket) throws IOException {
+		String query = "SELECT count(\"value\") FROM " + ALL_MEASUREMENTS + between(from, to) + " GROUP BY time(" + bucket + "ms) fill(none)";
+		NavigableMap<Long, Map<String, Long>> counts = new TreeMap<>();
 		server.query(query).forEach(series -> series.path("values").forEach(row -> {
 			if (row.path(1).asLong(0) > 0) {
-				counts.merge(row.path(0).asLong() + " " + series.path("name").asText(), row.path(1).asLong(), Long::sum);
+				counts.computeIfAbsent(row.path(0).asLong(), start -> new HashMap<>())
+						.merge(series.path("name").asText(), row.path(1).asLong(), Long::sum);
 			}
 		}));
 		return counts;
+	}
+
+	private Map<String, NavigableSet<Long>> timestamps(InfluxHttpClient server, long from, long to) throws IOException {
+		Map<String, NavigableSet<Long>> times = new HashMap<>();
+		server.query("SELECT \"value\" FROM " + ALL_MEASUREMENTS + between(from, to)).forEach(series -> {
+			NavigableSet<Long> metric = times.computeIfAbsent(series.path("name").asText(), name -> new TreeSet<>());
+			series.path("values").forEach(row -> metric.add(row.path(0).asLong()));
+		});
+		return times;
 	}
 }
