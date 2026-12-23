@@ -17,12 +17,10 @@ import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 
 import static com.hz.configuration.Profiles.INFLUXDB;
 import static com.hz.services.InfluxHttpClient.DATABASE;
@@ -341,30 +339,14 @@ public class InfluxMigrationService implements DisposableBean {
 
 	// The measurements holding what this application writes.  The others are listed with the reason.
 	private List<String> measurements(InfluxHttpClient origin, List<NotCopied> notCopied) throws IOException, InterruptedException {
-		Set<String> tagged = new HashSet<>();
-		retry(() -> origin.query("SHOW TAG KEYS")).forEach(series -> tagged.add(series.path("name").asText()));
-		Set<String> floatsOnly = new HashSet<>();
-		retry(() -> origin.query("SHOW FIELD KEYS")).forEach(series -> {
-			JsonNode fields = series.path("values");
-			if (fields.size() == 1 && "value".equals(fields.path(0).path(0).asText()) && "float".equals(fields.path(0).path(1).asText())) {
-				floatsOnly.add(series.path("name").asText());
+		List<String> result = new ArrayList<>();
+		retry(origin::measurements).forEach((name, reason) -> {
+			if (reason.isEmpty()) {
+				result.add(name);
+			} else {
+				notCopied.add(new NotCopied(name, reason));
 			}
 		});
-		List<String> result = new ArrayList<>();
-		for (JsonNode row : retry(() -> origin.query("SHOW MEASUREMENTS")).path(0).path("values")) {
-			String name = row.path(0).asText();
-			if (name.chars().anyMatch(Character::isISOControl)) {
-				notCopied.add(new NotCopied(name, "name contains control characters"));
-			} else if (name.startsWith("#") || name.endsWith("\\") || name.contains("\\,") || name.contains("\\ ")) {
-				notCopied.add(new NotCopied(name, "name cannot be written in line protocol"));
-			} else if (tagged.contains(name)) {
-				notCopied.add(new NotCopied(name, "has tags"));
-			} else if (!floatsOnly.contains(name)) {
-				notCopied.add(new NotCopied(name, "has fields other than a float named value"));
-			} else {
-				result.add(name);
-			}
-		}
 		return result;
 	}
 

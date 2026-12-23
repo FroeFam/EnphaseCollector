@@ -117,7 +117,7 @@ class InfluxMigrationBrowserTest {
 		$("#mig-percent").shouldHave(exactText("100"));
 		$("#mig-next").shouldBe(visible);
 		$("#mig-rollback").shouldHave(attribute("data-status", "READY"), LONG);
-		$("#mig-rollback-title").shouldHave(exactText("You can go back now"));
+		$("#mig-rollback-title").shouldHave(exactText("You can go back to InfluxDB 1.8 now"));
 		assertPrimary();
 		assertMarkupIsText();
 
@@ -149,7 +149,7 @@ class InfluxMigrationBrowserTest {
 				};""");
 		$("#migration-event").click();
 		$("#mig-stalled").shouldBe(visible, LONG);
-		$("#mig-rollback-title").shouldHave(exactText("Not ready to go back"));
+		$("#mig-rollback-title").shouldHave(exactText("Not ready to go back to InfluxDB 1.8"));
 		$("#mig-rollback-reason").shouldHave(exactText("made-up reason"));
 		$("#mig-rollback-range").shouldHave(text("Affected time: from"));
 		$("#mig-check-button").shouldBe(disabled);
@@ -189,8 +189,7 @@ class InfluxMigrationBrowserTest {
 			$("#mig-offline").shouldBe(hidden);
 			if (screen.equals("running") || screen.equals("stalled")) {
 				// the answer, the percent and the bar without scrolling
-				assertThat((Boolean) executeJavaScript("return document.getElementById('mig-bar').getBoundingClientRect().bottom <= window.innerHeight;"))
-						.as(screen + " above the fold").isTrue();
+				assertOnFirstScreen("mig-bar", screen);
 			}
 		}
 		assertQuietLists();
@@ -200,7 +199,15 @@ class InfluxMigrationBrowserTest {
 		for (String screen : screens) {
 			stub(screen);
 			assertFits(screen);
+			if (screen.equals("running") || screen.equals("failed")) {
+				assertOnFirstScreen(screen.equals("failed") ? "mig-error-text" : "mig-now-percent", screen + " on a phone");
+			}
 		}
+	}
+
+	private void assertOnFirstScreen(String id, String screen) {
+		assertThat((Boolean) executeJavaScript("return document.getElementById(arguments[0]).getBoundingClientRect().bottom <= window.innerHeight;", id))
+				.as(id + " without scrolling, " + screen).isTrue();
 	}
 
 	private void assertFits(String screen) {

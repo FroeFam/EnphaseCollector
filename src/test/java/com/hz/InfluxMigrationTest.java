@@ -465,6 +465,41 @@ class InfluxMigrationTest {
 	}
 
 	@Test
+	void dataOfOtherToolsDoesNotKeepItNotReady() throws Exception {
+		Rig rig = new Rig(V210);
+		long time = System.currentTimeMillis() - 60_000;
+		InfluxServers.write18(line(PRODUCTION, "1.5", time));
+		assertThat(rig.setup.ensureReady()).isTrue();
+		// two series at the same time, and nothing of it on the old server
+		InfluxServers.write(InfluxServers.v2(V210), "autogen", line(PRODUCTION, "1.5", time), line(PRODUCTION, "2.5", time - 1000),
+				"weather,site=a value=5 " + time, "weather,site=b value=6 " + time);
+
+		InfluxRollbackService.Status status = rig.rollback.refreshNow();
+		assertThat(status.status()).isEqualTo(Readiness.NOT_READY);
+		assertThat(status.reason()).contains("lacks readings of 1 metrics");
+
+		rig.migration.repair();
+		rig.awaitEnd();
+		status = rig.rollback.refreshNow();
+		assertThat(status.status()).isEqualTo(Readiness.READY);
+		assertThat(status.reason()).contains("Not compared: weather (has tags)");
+	}
+
+	@Test
+	void anOldAnswerIsNotShownAsReady() throws Exception {
+		Rig rig = new Rig(V207);
+		long time = System.currentTimeMillis() - 60_000;
+		InfluxServers.write18(line(PRODUCTION, "1.5", time));
+		assertThat(rig.setup.ensureReady()).isTrue();
+		assertThat(rig.rollback.refreshNow().status()).isEqualTo(Readiness.READY);
+		assertThat(rig.rollback.status().status()).isEqualTo(Readiness.READY);
+
+		rig.settings.setClock(java.time.Clock.offset(java.time.Clock.systemUTC(), Duration.ofDays(3)));
+
+		assertThat(rig.rollback.status().status()).isEqualTo(Readiness.CHECKING);
+	}
+
+	@Test
 	void percentAndTimeLeftCountTheVerification() throws Exception {
 		Rig rig = new Rig(V207);
 		long end = hourStart() - HOUR;

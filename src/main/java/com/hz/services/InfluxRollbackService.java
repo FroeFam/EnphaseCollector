@@ -76,6 +76,7 @@ public class InfluxRollbackService {
 	private final NavigableMap<Long, Counts> verified = new TreeMap<>();       // complete hours, by start
 	private final NavigableMap<Long, Long> incomplete = new TreeMap<>();       // start and end of ranges
 	private Instant comparedAt;
+	private final Map<String, String> notCompared = new TreeMap<>();           // measurements a repair does not copy, with the reason
 	private volatile Status last = new Status(Readiness.CHECKING, "Not checked yet", null, null, null, null);
 	private volatile boolean stale = true;
 	private Thread refresher;
@@ -106,6 +107,10 @@ public class InfluxRollbackService {
 		}
 		if (cached.status() != Readiness.READY) {
 			return cached;
+		}
+		// Nobody asked for a while, so much can have happened since
+		if (settings.getClock().instant().isAfter(cached.checkedAt().plus(settings.getRollbackRefresh().multipliedBy(3)))) {
+			return new Status(Readiness.CHECKING, "Checking again", null, null, cached.newestReading(), cached.checkedAt());
 		}
 		// Trouble seen by the mirror shows at once, without waiting for the next check
 		InfluxMirrorService.Status queue = mirror.status();
@@ -188,6 +193,12 @@ public class InfluxRollbackService {
 	// The last days are compared by timestamps, what is older by daily counts when first checked after a start.
 	// A range found incomplete stays compared until it is complete.
 	private Status compare(Instant newest, Instant now) throws IOException, InterruptedException {
+		notCompared.clear();
+		compareTarget.measurements().forEach((name, reason) -> {
+			if (!reason.isEmpty()) {
+				notCompared.put(name, reason);
+			}
+		});
 		Instant newestOnTarget = edge(compareTarget, "DESC");
 		if (newestOnTarget != null && newestOnTarget.isAfter(now.plus(AHEAD))) {
 			return clockWrong(newest, now);
@@ -266,7 +277,7 @@ public class InfluxRollbackService {
 					Instant.ofEpochMilli(incomplete.firstKey()), Instant.ofEpochMilli(Collections.max(incomplete.values())), newest, now);
 		}
 		return new Status(Readiness.READY, "The old server holds every reading of the last 7 days and as many per day before that. "
-				+ "'Copy missing readings back' compares everything.", null, null, newest, now);
+				+ "'Copy missing readings back' compares everything." + skipped(), null, null, newest, now);
 	}
 
 	// Everything older than the hours compared by timestamps
@@ -331,6 +342,14 @@ public class InfluxRollbackService {
 		return queue.queuedReadings() > 0 || queue.gapFrom() != null ? mirrorProblem(queue, newest, now) : null;
 	}
 
+	private String skipped() {
+		if (notCompared.isEmpty()) {
+			return "";
+		}
+		String names = notCompared.entrySet().stream().limit(3).map(e -> e.getKey() + " (" + e.getValue() + ")").collect(Collectors.joining(", "));
+		return " Not compared: " + names + (notCompared.size() > 3 ? " and " + (notCompared.size() - 3) + " more." : ".");
+	}
+
 	private Status clockWrong(Instant newest, Instant now) {
 		return notReady("The newest reading is dated more than a day ahead of this server. Check the clock of the gateway and of this server.",
 				null, null, newest, now);
@@ -352,6 +371,9 @@ public class InfluxRollbackService {
 	private Instant edge(InfluxHttpClient server, String order) throws IOException {
 		Long edge = null;
 		for (JsonNode series : server.query("SELECT \"value\" FROM " + ALL_MEASUREMENTS + " ORDER BY time " + order + " LIMIT 1")) {
+			if (notCompared.containsKey(series.path("name").asText())) {
+				continue;
+			}
 			long time = series.path("values").path(0).path(0).asLong();
 			if (edge == null || (order.equals("ASC") ? time < edge : time > edge)) {
 				edge = time;
@@ -370,7 +392,7 @@ public class InfluxRollbackService {
 		String query = "SELECT count(\"value\") FROM " + ALL_MEASUREMENTS + between(from, to) + " GROUP BY time(" + bucket + "ms) fill(none)";
 		NavigableMap<Long, Map<String, Long>> counts = new TreeMap<>();
 		server.query(query).forEach(series -> series.path("values").forEach(row -> {
-			if (row.path(1).asLong(0) > 0) {
+			if (row.path(1).asLong(0) > 0 && !notCompared.containsKey(series.path("name").asText())) {
 				counts.computeIfAbsent(row.path(0).asLong(), start -> new HashMap<>())
 						.merge(series.path("name").asText(), row.path(1).asLong(), Long::sum);
 			}

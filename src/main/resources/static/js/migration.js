@@ -25,10 +25,10 @@ function setupMigration(contextPath) {
         FAILED: ["fa-times has-text-danger", "failed"]
     };
     const READINESS = {
-        READY: ["is-success is-light", "fa-check-circle", "You can go back now"],
-        CHECKING: ["", "fa-hourglass-half", "Checking whether you can go back"],
-        NOT_READY: ["is-warning is-light", "fa-exclamation-triangle", "Not ready to go back"],
-        UNKNOWN: ["", "fa-question-circle", "Cannot tell whether you can go back"]
+        READY: ["is-success is-light", "fa-check-circle", "You can go back to InfluxDB 1.8 now"],
+        CHECKING: ["", "fa-hourglass-half", "Checking whether you can go back to InfluxDB 1.8"],
+        NOT_READY: ["is-warning is-light", "fa-exclamation-triangle", "Not ready to go back to InfluxDB 1.8"],
+        UNKNOWN: ["", "fa-question-circle", "Cannot tell whether you can go back to InfluxDB 1.8"]
     };
 
     const element = (id) => document.getElementById(id);
@@ -151,11 +151,11 @@ function setupMigration(contextPath) {
         }
         text("mig-rollback-newest", when(rollback.newestReading));
         text("mig-rollback-queue", number(mirror.queuedReadings) +
-            (mirror.droppedReadings > 0 ? " (" + number(mirror.droppedReadings) + " dropped)" : ""));
+            (mirror.droppedReadings > 0 ? " (" + number(mirror.droppedReadings) + " not written)" : ""));
         text("mig-rollback-checked", rollback.checkedAt ? when(rollback.checkedAt) : "not yet");
     }
 
-    function headline(run) {
+    function headline(run, check) {
         const repair = run.direction === "REPAIR";
         switch (run.state) {
         case "CHECKING":
@@ -168,7 +168,7 @@ function setupMigration(contextPath) {
         case "DONE":
             return repair ? "done, missing readings are back on the old server" : "done, your history is on InfluxDB 2.x";
         case "FAILED":
-            return "stopped with an error";
+            return check && !check.ok ? "the check found problems, nothing was copied" : "stopped with an error";
         default:
             return "nothing is being copied";
         }
@@ -225,13 +225,20 @@ function setupMigration(contextPath) {
         show("mig-all-copied", left === 0);
         fillList("mig-not-copied-list", check.notCopied.map((item) => item.name + ": " + (NOT_COPIED[item.reason] || item.reason)));
     }
+
     function renderProgress(run) {
         const active = ACTIVE.includes(run.state);
-        show("mig-progress", active || run.metricsTotal > 0);
         // Both times are from the server clock, so a wrong browser clock does not matter
         const quiet = run.startedAt && run.lastProgressAt ?
             Date.parse(run.startedAt) / 1000 + run.elapsedSeconds - Date.parse(run.lastProgressAt) / 1000 : 0;
         const stalled = active && quiet > STALLED_SECONDS;
+        // A check has nothing to count, so it only shows up here when it hangs
+        show("mig-progress", run.metricsTotal > 0 || stalled || (active && run.state !== "CHECKING"));
+        show("mig-left-box", active);
+        show("mig-current-box", active);
+        // On a phone the progress has to fit near the top
+        document.querySelectorAll("#migration-data .mig-detail").forEach((detail) =>
+            detail.classList.toggle("is-hidden-mobile", active));
         const repair = run.direction === "REPAIR";
         const steps = {
             CHECKING: "Checking both servers",
@@ -329,7 +336,7 @@ function setupMigration(contextPath) {
         fast = active || status.rollback.status === "CHECKING";
 
         show("mig-offline", false);
-        text("mig-now", headline(run));
+        text("mig-now", headline(run, status.check));
         text("mig-now-percent", run.state === "RUNNING" || run.state === "VERIFYING" ? ", " + run.percent + " percent" : "");
         renderRollback(status.rollback, status.mirror);
         renderServers(status);

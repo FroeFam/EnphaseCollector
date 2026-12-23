@@ -15,6 +15,10 @@ import okhttp3.Response;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.time.Duration;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * The parts of the InfluxDB HTTP API the migration needs.  InfluxQL queries and line protocol writes
@@ -119,6 +123,35 @@ class InfluxHttpClient {
 			}
 		}
 		return null;
+	}
+
+	// Every measurement, with the reason why it is not what this application writes, or an empty text
+	Map<String, String> measurements() throws IOException {
+		Set<String> tagged = new HashSet<>();
+		query("SHOW TAG KEYS").forEach(series -> tagged.add(series.path("name").asText()));
+		Set<String> floatsOnly = new HashSet<>();
+		query("SHOW FIELD KEYS").forEach(series -> {
+			JsonNode fields = series.path("values");
+			if (fields.size() == 1 && "value".equals(fields.path(0).path(0).asText()) && "float".equals(fields.path(0).path(1).asText())) {
+				floatsOnly.add(series.path("name").asText());
+			}
+		});
+		Map<String, String> result = new LinkedHashMap<>();
+		for (JsonNode row : query("SHOW MEASUREMENTS").path(0).path("values")) {
+			String name = row.path(0).asText();
+			String reason = "";
+			if (name.chars().anyMatch(Character::isISOControl)) {
+				reason = "name contains control characters";
+			} else if (name.startsWith("#") || name.endsWith("\\") || name.contains("\\,") || name.contains("\\ ")) {
+				reason = "name cannot be written in line protocol";
+			} else if (tagged.contains(name)) {
+				reason = "has tags";
+			} else if (!floatsOnly.contains(name)) {
+				reason = "has fields other than a float named value";
+			}
+			result.put(name, reason);
+		}
+		return result;
 	}
 
 	// Lines carry millisecond timestamps

@@ -215,7 +215,7 @@ Open the Migration tab, press **Check**, then **Start copy**.  You can close the
 
 ### Going back
 The box at the top of the Migration tab says whether you can go back right now.
-1. Check that the Migration tab says **You can go back now**.  It compares every reading of the last 7 days and, after a start, the number of readings per day before that.  **Copy missing readings back** compares everything and adds what the old server lacks.
+1. Check that the Migration tab says **You can go back to InfluxDB 1.8 now**.  It compares every reading of the last 7 days and, after a start, the number of readings per day before that.  **Copy missing readings back** compares everything and adds what the old server lacks.
 2. Set `ENVOY_INFLUXDBRESOURCE_HOST`, `_PORT`, `_USER` and `_PASSWORD` back to the old values and remove `ENVOY_INFLUXDBRESOURCE_TOKEN`, `_ORG` and `_RETENTIONDAYS`.
 3. Restart.
 
