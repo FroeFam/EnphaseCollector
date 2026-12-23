@@ -33,6 +33,7 @@ public class EnphaseCollectorProperties {
     @DateTimeFormat(pattern = "yyyy-MM-dd")
     private LocalDate effectiveRateDate;
     private InfluxResource influxdbResource;
+    private ProtectedHTTPResource influxdbMigrationSource;   // Old 1.8 server, while migrating to 2.x
     private PvOutputResource pvOutputResource;
     private MqttResource mqttResource;
 
