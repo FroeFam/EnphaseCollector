@@ -97,7 +97,7 @@ class InfluxHttpClient {
 		} catch (InfluxException e) {
 			throw e;
 		} catch (IOException e) {
-			throw failure(0, e.getMessage());
+			throw failure(0, "no valid answer, " + e.getClass().getSimpleName() + ": " + e.getMessage());
 		}
 	}
 
@@ -195,7 +195,7 @@ class InfluxHttpClient {
 		} catch (InfluxException e) {
 			throw e;
 		} catch (IOException e) {
-			throw failure(0, e.getMessage());
+			throw failure(0, "no valid answer, " + e.getClass().getSimpleName() + ": " + e.getMessage());
 		}
 	}
 
