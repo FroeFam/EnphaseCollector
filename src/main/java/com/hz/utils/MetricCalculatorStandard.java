@@ -110,6 +110,7 @@ public class MetricCalculatorStandard implements MetricCalculator {
 		calculateSavings(metricList, production, consumption);
 
 		system.getProduction().getMicroInvertersList().forEach(micro -> metricList.add(Metric.createPanelMetric(map(micro.getSerialNumber()), micro.getLastReportWatts(), 5)));
+		metricList.addAll(SystemControllerMetrics.calculate(system));
 
 		return metricList;
 	}

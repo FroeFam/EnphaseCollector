@@ -31,9 +31,15 @@ public class Metric implements Serializable {
 	public static final String METRIC_BATTERY_RESERVE = "battery.reserve";
 	public static final String METRIC_BATTERY_HEALTH = "battery.health";
 	public static final String METRIC_GRID_TOTAL = "solar.grid.total";
+	public static final String METRIC_GRID_CONNECTED = "grid.connected";
+	public static final String METRIC_LOAD_SHED_NAME_PREFIX = "loadshed.circuit-";
 
 	public static Metric createPanelMetric(String panelId, float value, int limit) {
 		return new Metric(METRIC_PANEL_NAME_PREFIX + panelId, value, limit);
+	}
+
+	public static Metric createLoadShedMetric(String relayId, boolean powered) {
+		return new Metric(METRIC_LOAD_SHED_NAME_PREFIX + relayId, powered ? 1 : 0);
 	}
 
 	private String name;

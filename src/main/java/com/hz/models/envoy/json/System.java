@@ -2,6 +2,7 @@ package com.hz.models.envoy.json;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.hz.models.envoy.LoadShedCircuit;
 import lombok.Data;
 
 import java.util.Date;
@@ -42,6 +43,8 @@ public class System {
     private Wireless wireless;  // populated from wireless_display.json
     private List<BatteryDevice> batteries;  // Battery data
     private BatterySummary batterySummary;  // null when it could not be read
+    private Boolean gridConnected;  // null when not known
+    private List<LoadShedCircuit> loadShedCircuits = List.of();  // empty when not known
 
     public boolean hasBattery() {
         return batteries != null && batteries.isEmpty() == false;

@@ -69,6 +69,7 @@ public class MetricCalculatorNegativeConsumption implements MetricCalculator {
 		calculateSavings(metricList, production, consumption);
 
 		system.getProduction().getMicroInvertersList().forEach(micro -> metricList.add(Metric.createPanelMetric(micro.getSerialNumber(), micro.getLastReportWatts(), 5)));
+		metricList.addAll(SystemControllerMetrics.calculate(system));
 
 		return metricList;
 	}

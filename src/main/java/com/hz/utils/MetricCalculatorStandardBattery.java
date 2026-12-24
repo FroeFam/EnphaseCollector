@@ -115,6 +115,7 @@ public class MetricCalculatorStandardBattery implements MetricCalculator {
 		}
 
 		system.getProduction().getMicroInvertersList().forEach(micro -> metricList.add(Metric.createPanelMetric(map(micro.getSerialNumber()), micro.getLastReportWatts(), 5)));
+		metricList.addAll(SystemControllerMetrics.calculate(system));
 
 		return metricList;
 	}

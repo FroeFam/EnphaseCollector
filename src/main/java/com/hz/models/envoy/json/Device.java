@@ -52,6 +52,8 @@ public class Device {
     private String temperature;
     private String maxCellTemp;
 
+    @JsonProperty(value="mains_oper_state")
+    private String mainsOperState;
     @JsonProperty(value="Enpwr_grid_mode")
     private String enpowerGridMode;
     @JsonProperty(value="Enchg_grid_mode ")

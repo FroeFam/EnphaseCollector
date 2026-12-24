@@ -1,7 +1,9 @@
 package com.hz.services;
 
+import com.hz.configuration.EnphaseCollectorProperties;
 import com.hz.configuration.EnphaseURLS;
 import com.hz.exceptions.ConnectionException;
+import com.hz.models.envoy.LoadShedCircuit;
 import com.hz.models.envoy.interfaces.Power;
 import com.hz.models.envoy.json.*;
 import com.hz.models.envoy.json.System;
@@ -20,7 +22,9 @@ import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 /**
  * Created by David on 22-Oct-17.
@@ -30,9 +34,13 @@ import java.util.Optional;
 @Log4j2
 public class EnvoyService {
 	private static final int BATTERY_READING_VALID_MINUTES = 5;
+	private static final String SYSTEM_CONTROLLER = "ENPOWER";
+	private static final String CLOSED = "closed";
+	private static final String OPEN = "open";
 
 	private final EnvoyConnectionProxy envoyConnectionProxy;
 	private final EnvoyInfo envoyInfo;
+	private final EnphaseCollectorProperties properties;
 
 	private LocalDateTime lastProductionCollectionTime = null;
 	private LocalDateTime lastSystemReadTime = null;
@@ -41,6 +49,9 @@ public class EnvoyService {
 	private List<BatteryDevice> lastBatteries = null;
 	private LocalDateTime lastBatteryReadTime = null;
 	private BatterySummary lastBatterySummary = null;
+	private Boolean lastGridConnected = null;
+	private List<LoadShedCircuit> lastLoadShedCircuits = List.of();
+	private List<DryContact> lastRelaySettings = List.of();
 
 	public boolean isOk() {
     	return this.readSuccess;
@@ -89,6 +100,12 @@ public class EnvoyService {
 			    getBatteryData(system);     // Battery Charging
 			    getBatterySummary(system);  // Reserve and Health
 		    }
+		    if (properties.isSupportGrid()) {
+			    getGridStatus(system);      // Connected or Off Grid
+		    }
+		    if (properties.isSupportLoadShed()) {
+			    getLoadShedCircuits(system);    // Powered or Shed
+		    }
 		    getIndividualPanelData(system); // Panel Level Data
 
 		    if (system.getNetwork().isWifi()) {
@@ -102,6 +119,8 @@ public class EnvoyService {
 		    log.error("Failed to retrieve Solar stats. Exception was {}", e.getMessage(), e);
 		}
 		this.readSuccess = false;
+		this.lastGridConnected = null;
+		this.lastLoadShedCircuits = List.of();
 		return Optional.empty();
 	}
 
@@ -114,6 +133,14 @@ public class EnvoyService {
 
 	public Optional<BatterySummary> getLastBatterySummary() {
 		return Optional.ofNullable(lastBatterySummary);
+	}
+
+	public Optional<Boolean> getLastGridConnected() {
+		return Optional.ofNullable(lastGridConnected);
+	}
+
+	public List<LoadShedCircuit> getLastLoadShedCircuits() {
+		return lastLoadShedCircuits;
 	}
 
 	public String getExpiryAsString() {
@@ -152,6 +179,71 @@ public class EnvoyService {
 		}
 		lastBatterySummary = summary;
 		system.setBatterySummary(summary);
+	}
+
+	// While the gateway cannot reach the controller, its last known state may be out of date
+	private Optional<Device> findSystemController(System system) {
+		return Optional.ofNullable(system.getInventoryList()).orElse(List.of()).stream()
+				.filter(inventory -> SYSTEM_CONTROLLER.equalsIgnoreCase(inventory.getType()) && inventory.getDeviceList() != null)
+				.flatMap(inventory -> inventory.getDeviceList().stream())
+				.filter(Device::isCommunicating)
+				.findFirst();
+	}
+
+	// Empty for any state other than open or closed
+	private Optional<Boolean> isClosed(String state) {
+		if (CLOSED.equalsIgnoreCase(state)) {
+			return Optional.of(true);
+		}
+		return OPEN.equalsIgnoreCase(state) ? Optional.of(false) : Optional.empty();
+	}
+
+	private void getGridStatus(System system) {
+		lastGridConnected = findSystemController(system).map(Device::getMainsOperState).flatMap(this::isClosed).orElse(null);
+		system.setGridConnected(lastGridConnected);
+	}
+
+	// The system is cached between collections, so always replace the circuits of the previous one
+	private void getLoadShedCircuits(System system) throws URISyntaxException {
+		List<LoadShedCircuit> circuits = List.of();
+		if (findSystemController(system).isPresent()) {
+			try {
+				List<DryContact> relays = readRelays(EnphaseURLS.DRY_CONTACTS);
+				Map<String, DryContact> settings = getRelaySettings().stream()
+						.collect(Collectors.toMap(DryContact::getId, relay -> relay, (first, second) -> first));
+				circuits = relays.stream()
+						.filter(relay -> settings.containsKey(relay.getId()) && settings.get(relay.getId()).isLoad())
+						.flatMap(relay -> isClosed(relay.getStatus()).stream()
+								.map(closed -> new LoadShedCircuit(relay.getId(), getCircuitName(settings.get(relay.getId())), closed)))
+						.toList();
+			} catch (RestClientException | IOException e) {
+				log.warn("Failed to read load shed circuits from {}. Exception was {}", EnphaseURLS.DRY_CONTACTS, e.getMessage());
+			}
+		}
+		lastLoadShedCircuits = circuits;
+		system.setLoadShedCircuits(circuits);
+	}
+
+	// Settings rarely change, so the last ones stay valid when they cannot be read
+	private List<DryContact> getRelaySettings() throws URISyntaxException {
+		try {
+			lastRelaySettings = readRelays(EnphaseURLS.DRY_CONTACT_SETTINGS);
+		} catch (RestClientException | IOException e) {
+			log.warn("Failed to read relay settings from {}. Exception was {}", EnphaseURLS.DRY_CONTACT_SETTINGS, e.getMessage());
+		}
+		return lastRelaySettings;
+	}
+
+	private List<DryContact> readRelays(String url) throws IOException, URISyntaxException {
+		DryContactList response = envoyConnectionProxy.getSecureTemplate().getForObject(url, DryContactList.class);
+		if (response == null || response.getDryContacts() == null) {
+			throw new IOException("No relays in the response");
+		}
+		return response.getDryContacts().stream().filter(relay -> relay.getId() != null).toList();
+	}
+
+	private String getCircuitName(DryContact settings) {
+		return settings.getLoadName() == null || settings.getLoadName().isBlank() ? "Load shed circuit " + settings.getId() : settings.getLoadName();
 	}
 
     private void getInventory(System system) throws IOException, URISyntaxException {

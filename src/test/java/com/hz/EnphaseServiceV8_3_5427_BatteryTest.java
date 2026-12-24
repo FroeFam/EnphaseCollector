@@ -3,6 +3,7 @@ package com.hz;
 import com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder;
 import com.github.tomakehurst.wiremock.client.WireMock;
 import com.github.tomakehurst.wiremock.stubbing.StubMapping;
+import com.hz.configuration.EnphaseCollectorProperties;
 import com.hz.configuration.EnphaseURLS;
 import com.hz.configuration.TestEnphaseSystemInfoConfig;
 import com.hz.metrics.Metric;
@@ -68,7 +69,7 @@ class EnphaseServiceV8_3_5427_BatteryTest {
 	void createService() throws IOException, URISyntaxException {
 		EnvoyConnectionProxy envoyConnectionProxy = Mockito.mock(EnvoyConnectionProxy.class);
 		Mockito.when(envoyConnectionProxy.getSecureTemplate()).thenReturn(enphaseSecureRestTemplate);
-		this.enphaseService = new EnvoyService(envoyConnectionProxy, new EnvoyInfo("D8.3.5427", "123456789012"));
+		this.enphaseService = new EnvoyService(envoyConnectionProxy, new EnvoyInfo("D8.3.5427", "123456789012"), new EnphaseCollectorProperties());
 	}
 
 	@AfterEach

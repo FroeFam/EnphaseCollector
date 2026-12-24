@@ -18,6 +18,8 @@ public class EnphaseURLS {
 	public static final String INVENTORY = "/ivp/ensemble/inventory";
 	public static final String BATTERY_SUMMARY = "/ivp/ensemble/secctrl";    // Reserve, available energy and health of all batteries
 	public static final String BATTERY_POWER = "/ivp/ensemble/power";
+	public static final String DRY_CONTACTS = "/ivp/ensemble/dry_contacts";    // Open or closed state of the system controller relays
+	public static final String DRY_CONTACT_SETTINGS = "/ivp/ss/dry_contact_settings";    // What each relay is used for
 
 	// Needs Installer authentication for < V7
 	public static final String METER_STREAM = "/stream/meter";
