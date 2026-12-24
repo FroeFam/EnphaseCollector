@@ -1,0 +1,18 @@
+{
+  "request": {
+    "method": "GET",
+    "url": "/ivp/ensemble/secctrl",
+    "headers": {
+      "Accept": {
+        "contains": "application/json"
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": "{\"shutdown\":false,\"freq_bias_hz\":0.0,\"voltage_bias_v\":0.0,\"configured_backup_soc\":20,\"adjusted_backup_soc\":30,\"agg_soc\":65,\"Max_energy\":7000,\"ENC_agg_soc\":65,\"ENC_agg_soh\":98,\"ENC_agg_backup_energy\":2100,\"ENC_agg_avail_energy\":4600,\"Enc_commissioned_capacity\":7000,\"Enc_max_available_capacity\":7000,\"ACB_agg_soc\":0,\"ACB_agg_energy\":0}",
+    "headers": {
+      "Content-Type": "application/json"
+    }
+  }
+}

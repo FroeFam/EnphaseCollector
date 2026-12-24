@@ -67,16 +67,16 @@ public class MetricCalculatorStandardBattery implements MetricCalculator {
 
 	private void calculateSavings(List<Metric> metricList, BigDecimal production, BigDecimal consumption, BigDecimal grid, BigDecimal batteryPower) {
 
-		if (grid.compareTo(BigDecimal.ZERO) >= 0) {
-			// Exporting
-			metricList.add(new Metric(Metric.METRIC_SOLAR_EXCESS, grid));
-			metricList.add(new Metric(Metric.METRIC_SOLAR_SAVINGS, consumption));
-			metricList.add(new Metric(Metric.METRIC_GRID_IMPORT, 0));
-		} else if (grid.compareTo(BigDecimal.ZERO) < 0) {
-			// Importing
+		if (grid.compareTo(BigDecimal.ZERO) > 0) {
+			// Importing (positive grid power flows from the grid to the house)
 			metricList.add(new Metric(Metric.METRIC_SOLAR_EXCESS, 0));
 			metricList.add(new Metric(Metric.METRIC_SOLAR_SAVINGS, production));
-			metricList.add(new Metric(Metric.METRIC_GRID_IMPORT, grid.multiply(BigDecimal.valueOf(-1))));
+			metricList.add(new Metric(Metric.METRIC_GRID_IMPORT, grid));
+		} else {
+			// Exporting
+			metricList.add(new Metric(Metric.METRIC_SOLAR_EXCESS, grid.negate()));
+			metricList.add(new Metric(Metric.METRIC_SOLAR_SAVINGS, consumption));
+			metricList.add(new Metric(Metric.METRIC_GRID_IMPORT, 0));
 		}
 	}
 
@@ -97,7 +97,7 @@ public class MetricCalculatorStandardBattery implements MetricCalculator {
 
 			if (system.hasBattery()) {
 				metricList.add(new Metric(Metric.METRIC_BATTERY_AVAILABLE, 1));
-				batteryPower = BigDecimal.valueOf(calculateBatteryStats(metricList, system.getBatteries(), system.getInventoryList()));
+				batteryPower = BigDecimal.valueOf(calculateBatteryStats(metricList, system.getBatteries(), system.getInventoryList(), Optional.ofNullable(system.getBatterySummary())));
 			} else {
 				metricList.add(new Metric(Metric.METRIC_BATTERY_AVAILABLE, 0));
 				batteryPower = BigDecimal.ZERO;
@@ -201,7 +201,7 @@ public class MetricCalculatorStandardBattery implements MetricCalculator {
 		return BigDecimal.ZERO;
 	}
 
-	private int calculateBatteryStats(List<Metric> metricList, List<BatteryDevice> batteryDeviceList, List<Inventory> inventoryList) {
+	private int calculateBatteryStats(List<Metric> metricList, List<BatteryDevice> batteryDeviceList, List<Inventory> inventoryList, Optional<BatterySummary> summary) {
 
 		int totalBatteries = batteryDeviceList.size();
 		int totalStateOfCharge = batteryDeviceList.stream().mapToInt(BatteryDevice::getStateOfCharge).sum() / totalBatteries;
@@ -225,7 +225,9 @@ public class MetricCalculatorStandardBattery implements MetricCalculator {
 
 		metricList.add(new Metric(Metric.METRIC_BATTERY_PERCENT, totalStateOfCharge));
 		metricList.add(new Metric(Metric.METRIC_BATTERY_CAPACITY, totalBatteryCapacity));
-		metricList.add(new Metric(Metric.METRIC_BATTERY_WATTS_REMAINING, totalBatteryCapacity * totalStateOfCharge / 100f));
+		metricList.add(new Metric(Metric.METRIC_BATTERY_WATTS_REMAINING, summary.map(BatterySummary::getAvailableEnergyWh).map(Integer::floatValue).orElse(totalBatteryCapacity * totalStateOfCharge / 100f)));
+		summary.map(BatterySummary::getReservePercent).ifPresent(reserve -> metricList.add(new Metric(Metric.METRIC_BATTERY_RESERVE, reserve)));
+		summary.map(BatterySummary::getHealthPercent).ifPresent(health -> metricList.add(new Metric(Metric.METRIC_BATTERY_HEALTH, health)));
 
 		metricList.add(new Metric(Metric.METRIC_BATTERY_POWER, totalBatteryPower / 1000f));
 		metricList.add(new Metric(Metric.METRIC_BATTERY_STATE, calculateChargeState((int) (totalBatteryPower / 1000f))));

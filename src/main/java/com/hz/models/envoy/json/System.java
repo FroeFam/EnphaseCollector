@@ -41,6 +41,7 @@ public class System {
     private List<Inventory> inventoryList;  // populated from inventory.json
     private Wireless wireless;  // populated from wireless_display.json
     private List<BatteryDevice> batteries;  // Battery data
+    private BatterySummary batterySummary;  // null when it could not be read
 
     public boolean hasBattery() {
         return batteries != null && batteries.isEmpty() == false;

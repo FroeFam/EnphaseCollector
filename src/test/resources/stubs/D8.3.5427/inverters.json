@@ -1,0 +1,18 @@
+{
+  "request": {
+    "method": "GET",
+    "url": "/api/v1/production/inverters",
+    "headers": {
+      "Accept": {
+        "contains": "application/json"
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": "[{\"serialNumber\":\"100000000001\",\"lastReportDate\":1780315200,\"devType\":1,\"lastReportWatts\":300,\"maxReportWatts\":350}]",
+    "headers": {
+      "Content-Type": "application/json"
+    }
+  }
+}

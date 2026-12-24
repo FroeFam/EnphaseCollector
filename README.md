@@ -138,6 +138,7 @@ Available environment variables descriptions:
 - ENVOY_PAYMENTPERKILOWATT        How much you get paid to export power to grid (FIT) eg 0.125 is 12.5c/Kw
 - ENVOY_CHARGEPERKILOWATT         How much it costs to buy from the grid eg 0.32285 is 32.285c/Kw
 - ENVOY_DAILYSUPPLYCHARGE         How much it costs to access the grid every day eg 0.93 is 93c/day
+- ENVOY_SUPPORTBATTERY            Set to true to collect data from Enphase IQ Batteries (charge, power, reserve, health) and show it.  Default false
 - SERVER_SERVLET_CONTEXT-PATH     Context path for local view if you want it on something other than /solar
 
 ### V7 support

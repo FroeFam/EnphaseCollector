@@ -118,6 +118,15 @@ public class TemplateController {
 
 			if (batteryPercentage > 0 && properties.isSupportBattery()) {
 				statusList.add(new Status(getBatteryIcon(batteryPercentage), "Battery " + getDisplayState(lastEvent.getChargeState()), batteryPercentage + "%"));
+				statusList.add(new Status("fas fa-battery-full", "Battery Energy Available", number.format(lastEvent.getBatteryWatts().movePointLeft(3)) + " kWh"));
+				envoyService.getLastBatterySummary().ifPresent(summary -> {
+					if (summary.getReservePercent() != null) {
+						statusList.add(new Status("fas fa-shield-alt", "Battery Reserve", summary.getReservePercent() + "%"));
+					}
+					if (summary.getHealthPercent() != null) {
+						statusList.add(new Status("fas fa-heartbeat", "Battery Health", summary.getHealthPercent() + "%"));
+					}
+				});
 				if (batteryCellTemp >= 0 && batteryCellTemp <= 30) {
 					// Optimal Range
 					statusList.add(new Status("fas fa-thermometer-empty", CELL_TEMPERATURE, batteryCellTemp + " C"));

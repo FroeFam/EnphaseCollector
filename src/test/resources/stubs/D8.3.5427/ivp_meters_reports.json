@@ -1,0 +1,18 @@
+{
+  "request": {
+    "method": "GET",
+    "url": "/ivp/meters/reports",
+    "headers": {
+      "Accept": {
+        "contains": "application/octet-stream"
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": "[{\"createdAt\":1780315200,\"reportType\":\"production\",\"cumulative\":{\"currW\":3000,\"actPower\":3000,\"apprntPwr\":3000,\"reactPwr\":0,\"whDlvdCum\":1000,\"whRcvdCum\":0,\"varhLagCum\":0,\"varhLeadCum\":0,\"vahCum\":1000,\"rmsVoltage\":240,\"rmsCurrent\":10,\"pwrFactor\":1,\"freqHz\":60},\"lines\":[{\"currW\":1500,\"actPower\":1500,\"apprntPwr\":1500,\"reactPwr\":0,\"whDlvdCum\":1000,\"whRcvdCum\":0,\"varhLagCum\":0,\"varhLeadCum\":0,\"vahCum\":1000,\"rmsVoltage\":120,\"rmsCurrent\":10,\"pwrFactor\":1,\"freqHz\":60},{\"currW\":1500,\"actPower\":1500,\"apprntPwr\":1500,\"reactPwr\":0,\"whDlvdCum\":1000,\"whRcvdCum\":0,\"varhLagCum\":0,\"varhLeadCum\":0,\"vahCum\":1000,\"rmsVoltage\":120,\"rmsCurrent\":10,\"pwrFactor\":1,\"freqHz\":60}]},{\"createdAt\":1780315200,\"reportType\":\"net-consumption\",\"cumulative\":{\"currW\":-500,\"actPower\":-500,\"apprntPwr\":500,\"reactPwr\":0,\"whDlvdCum\":1000,\"whRcvdCum\":0,\"varhLagCum\":0,\"varhLeadCum\":0,\"vahCum\":1000,\"rmsVoltage\":240,\"rmsCurrent\":10,\"pwrFactor\":1,\"freqHz\":60},\"lines\":[{\"currW\":-250,\"actPower\":-250,\"apprntPwr\":250,\"reactPwr\":0,\"whDlvdCum\":1000,\"whRcvdCum\":0,\"varhLagCum\":0,\"varhLeadCum\":0,\"vahCum\":1000,\"rmsVoltage\":120,\"rmsCurrent\":10,\"pwrFactor\":1,\"freqHz\":60},{\"currW\":-250,\"actPower\":-250,\"apprntPwr\":250,\"reactPwr\":0,\"whDlvdCum\":1000,\"whRcvdCum\":0,\"varhLagCum\":0,\"varhLeadCum\":0,\"vahCum\":1000,\"rmsVoltage\":120,\"rmsCurrent\":10,\"pwrFactor\":1,\"freqHz\":60}]},{\"createdAt\":1780315200,\"reportType\":\"total-consumption\",\"cumulative\":{\"currW\":2500,\"actPower\":2500,\"apprntPwr\":2500,\"reactPwr\":0,\"whDlvdCum\":1000,\"whRcvdCum\":0,\"varhLagCum\":0,\"varhLeadCum\":0,\"vahCum\":1000,\"rmsVoltage\":240,\"rmsCurrent\":10,\"pwrFactor\":1,\"freqHz\":60},\"lines\":[{\"currW\":1250,\"actPower\":1250,\"apprntPwr\":1250,\"reactPwr\":0,\"whDlvdCum\":1000,\"whRcvdCum\":0,\"varhLagCum\":0,\"varhLeadCum\":0,\"vahCum\":1000,\"rmsVoltage\":120,\"rmsCurrent\":10,\"pwrFactor\":1,\"freqHz\":60},{\"currW\":1250,\"actPower\":1250,\"apprntPwr\":1250,\"reactPwr\":0,\"whDlvdCum\":1000,\"whRcvdCum\":0,\"varhLagCum\":0,\"varhLeadCum\":0,\"vahCum\":1000,\"rmsVoltage\":120,\"rmsCurrent\":10,\"pwrFactor\":1,\"freqHz\":60}]}]",
+    "headers": {
+      "Content-Type": "application/json"
+    }
+  }
+}
