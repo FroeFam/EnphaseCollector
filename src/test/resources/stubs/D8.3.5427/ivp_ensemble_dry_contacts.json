@@ -1,0 +1,18 @@
+{
+  "request": {
+    "method": "GET",
+    "url": "/ivp/ensemble/dry_contacts",
+    "headers": {
+      "Accept": {
+        "contains": "application/json"
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": "{\"dry_contacts\":[{\"id\":\"NC1\",\"status\":\"closed\"},{\"id\":\"NC2\",\"status\":\"open\"},{\"id\":\"NO1\",\"status\":\"closed\"},{\"id\":\"NO2\",\"status\":\"closed\"}]}",
+    "headers": {
+      "Content-Type": "application/json"
+    }
+  }
+}

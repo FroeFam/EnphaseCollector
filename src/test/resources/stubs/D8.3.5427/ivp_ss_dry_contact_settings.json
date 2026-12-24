@@ -1,0 +1,18 @@
+{
+  "request": {
+    "method": "GET",
+    "url": "/ivp/ss/dry_contact_settings",
+    "headers": {
+      "Accept": {
+        "contains": "application/json"
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": "{\"dry_contacts\":[{\"id\":\"NC1\",\"type\":\"LOAD\",\"grid_action\":\"apply\",\"micro_grid_action\":\"shed\",\"gen_action\":\"shed\",\"override\":\"true\",\"load_name\":\"Air Conditioner\",\"mode\":\"soc\",\"soc_low\":30.0,\"soc_high\":40.0,\"pv_serial_nb\":[]},{\"id\":\"NC2\",\"type\":\"LOAD\",\"grid_action\":\"apply\",\"micro_grid_action\":\"shed\",\"gen_action\":\"shed\",\"override\":\"true\",\"load_name\":\"\",\"mode\":\"soc\",\"soc_low\":30.0,\"soc_high\":40.0,\"pv_serial_nb\":[]},{\"id\":\"NO1\",\"type\":\"NONE\",\"grid_action\":\"apply\",\"micro_grid_action\":\"shed\",\"gen_action\":\"shed\",\"override\":\"true\",\"load_name\":\"\",\"mode\":\"soc\",\"soc_low\":30.0,\"soc_high\":40.0,\"pv_serial_nb\":[]},{\"id\":\"NO2\",\"type\":\"PV\",\"grid_action\":\"apply\",\"micro_grid_action\":\"shed\",\"gen_action\":\"shed\",\"override\":\"true\",\"load_name\":\"Solar\",\"mode\":\"soc\",\"soc_low\":30.0,\"soc_high\":40.0,\"pv_serial_nb\":[]}]}",
+    "headers": {
+      "Content-Type": "application/json"
+    }
+  }
+}

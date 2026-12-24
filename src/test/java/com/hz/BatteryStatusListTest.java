@@ -5,6 +5,7 @@ import com.hz.configuration.TestEnphaseSystemInfoConfig;
 import com.hz.controllers.TemplateController;
 import com.hz.controllers.models.Status;
 import com.hz.models.database.Event;
+import com.hz.models.envoy.LoadShedCircuit;
 import com.hz.models.envoy.json.BatterySummary;
 import com.hz.services.EnvoyService;
 import org.junit.jupiter.api.AfterEach;
@@ -75,6 +76,18 @@ class BatteryStatusListTest {
 		assertEquals(Optional.of("30%"), find(statusList, "Battery Reserve"));
 		assertEquals(Optional.of("98%"), find(statusList, "Battery Health"));
 		assertEquals(Optional.of(NumberFormat.getNumberInstance().format(4.6) + " kWh"), find(statusList, "Battery Energy Available"));
+	}
+
+	@Test
+	void showsAnOutageAndEachCircuit() {
+		Mockito.when(envoyService.getLastGridConnected()).thenReturn(Optional.of(false));
+		Mockito.when(envoyService.getLastLoadShedCircuits()).thenReturn(List.of(new LoadShedCircuit("NC1", "Dryer", false), new LoadShedCircuit("NC2", "Oven", true)));
+
+		List<Status> statusList = statusList();
+
+		assertEquals(Optional.of("Off grid"), find(statusList, "Grid"));
+		assertEquals(Optional.of("Shed"), find(statusList, "Dryer"));
+		assertEquals(Optional.of("Powered"), find(statusList, "Oven"));
 	}
 
 	@Test

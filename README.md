@@ -139,6 +139,8 @@ Available environment variables descriptions:
 - ENVOY_CHARGEPERKILOWATT         How much it costs to buy from the grid eg 0.32285 is 32.285c/Kw
 - ENVOY_DAILYSUPPLYCHARGE         How much it costs to access the grid every day eg 0.93 is 93c/day
 - ENVOY_SUPPORTBATTERY            Set to true to collect data from Enphase IQ Batteries (charge, power, reserve, health) and show it.  Default false
+- ENVOY_SUPPORTGRID               Set to false to stop recording whether the house is connected to the grid.  Needs an IQ System Controller, without one nothing is recorded.  Default true
+- ENVOY_SUPPORTLOADSHED           Set to true to record whether each load shed circuit has power.  Needs an IQ System Controller.  Default false
 - SERVER_SERVLET_CONTEXT-PATH     Context path for local view if you want it on something other than /solar
 
 ### V7 support

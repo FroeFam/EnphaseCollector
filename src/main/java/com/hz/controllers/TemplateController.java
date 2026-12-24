@@ -113,6 +113,11 @@ public class TemplateController {
 				}
 			}
 
+			envoyService.getLastGridConnected().ifPresent(connected ->
+					statusList.add(new Status(connected ? "fas fa-plug" : "fas fa-plug red-icon", "Grid", connected ? "Connected" : "Off grid")));
+			envoyService.getLastLoadShedCircuits().forEach(circuit ->
+					statusList.add(new Status(circuit.powered() ? "fas fa-toggle-on" : "fas fa-toggle-off red-icon", circuit.name(), circuit.powered() ? "Powered" : "Shed")));
+
 			PanelProduction panelProduction = localDBService.getMaxPanelProduction(lastEvent);
 			statusList.add(new Status(SOLAR_SIGN, panelProduction.getTotalPanelsProducingMax() + " solar panels producing max ", panelProduction.getMaxProduction() + " W"));
 
