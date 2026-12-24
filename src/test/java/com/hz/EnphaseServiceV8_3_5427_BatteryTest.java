@@ -1,10 +1,12 @@
 package com.hz;
 
+import com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder;
 import com.github.tomakehurst.wiremock.client.WireMock;
 import com.github.tomakehurst.wiremock.stubbing.StubMapping;
 import com.hz.configuration.EnphaseURLS;
 import com.hz.configuration.TestEnphaseSystemInfoConfig;
 import com.hz.metrics.Metric;
+import com.hz.models.envoy.json.BatterySummary;
 import com.hz.models.envoy.json.System;
 import com.hz.models.envoy.xml.EnvoyInfo;
 import com.hz.services.EnvoyConnectionProxy;
@@ -60,7 +62,7 @@ class EnphaseServiceV8_3_5427_BatteryTest {
 	private RestTemplate enphaseSecureRestTemplate;
 
 	private EnvoyService enphaseService;
-	private StubMapping failure = null;
+	private StubMapping replacedStub = null;
 
 	@BeforeEach
 	void createService() throws IOException, URISyntaxException {
@@ -71,13 +73,17 @@ class EnphaseServiceV8_3_5427_BatteryTest {
 
 	@AfterEach
 	void restoreBatteryEndpoint() {
-		if (failure != null) {
-			WireMock.removeStub(failure);
+		if (replacedStub != null) {
+			WireMock.removeStub(replacedStub);
 		}
 	}
 
 	private void failBatteryEndpoint() {
-		failure = WireMock.stubFor(WireMock.get(EnphaseURLS.BATTERY_POWER).willReturn(WireMock.serverError()));
+		replaceEndpoint(EnphaseURLS.BATTERY_POWER, WireMock.serverError());
+	}
+
+	private void replaceEndpoint(String url, ResponseDefinitionBuilder response) {
+		replacedStub = WireMock.stubFor(WireMock.get(url).willReturn(response));
 	}
 
 	private void assertValue(int expected, List<Metric> metrics, String name) {
@@ -95,7 +101,10 @@ class EnphaseServiceV8_3_5427_BatteryTest {
 		assertValue(1, metrics, Metric.METRIC_BATTERY_AVAILABLE);
 		assertValue(65, metrics, Metric.METRIC_BATTERY_PERCENT);
 		assertValue(7000, metrics, Metric.METRIC_BATTERY_CAPACITY);
-		assertValue(4550, metrics, Metric.METRIC_BATTERY_WATTS_REMAINING);
+		assertValue(4600, metrics, Metric.METRIC_BATTERY_WATTS_REMAINING);
+		assertValue(30, metrics, Metric.METRIC_BATTERY_RESERVE);
+		assertValue(98, metrics, Metric.METRIC_BATTERY_HEALTH);
+		assertEquals(30, this.enphaseService.getLastBatterySummary().orElseThrow().getReservePercent());
 		assertValue(-1000, metrics, Metric.METRIC_BATTERY_POWER);
 		assertValue(-1, metrics, Metric.METRIC_BATTERY_STATE);
 		assertValue(22, metrics, Metric.METRIC_BATTERY_MAX_TEMPERATURE);
@@ -140,5 +149,31 @@ class EnphaseServiceV8_3_5427_BatteryTest {
 
 		assertTrue(this.enphaseService.isOk());
 		assertFalse(system.hasBattery());
+	}
+
+	@Test
+	void dropsTheSummaryOnceItCannotBeRead() {
+		this.enphaseService.collectEnphaseData(true).orElseThrow();
+		replaceEndpoint(EnphaseURLS.BATTERY_SUMMARY, WireMock.serverError());
+
+		assertBatteryMetricsWithoutSummary();
+	}
+
+	@Test
+	void collectsBatteryMetricsWhenTheSummaryLacksValues() {
+		replaceEndpoint(EnphaseURLS.BATTERY_SUMMARY, WireMock.okJson("{\"agg_soc\":65}"));
+
+		assertBatteryMetricsWithoutSummary();
+	}
+
+	private void assertBatteryMetricsWithoutSummary() {
+		System system = this.enphaseService.collectEnphaseData(true).orElseThrow();
+
+		assertTrue(this.enphaseService.isOk());
+		List<Metric> metrics = new MetricCalculatorStandardBattery().calculateMetrics(system);
+		assertValue(65, metrics, Metric.METRIC_BATTERY_PERCENT);
+		assertValue(4550, metrics, Metric.METRIC_BATTERY_WATTS_REMAINING);
+		assertTrue(this.enphaseService.getLastBatterySummary().map(BatterySummary::getReservePercent).isEmpty());
+		assertTrue(metrics.stream().noneMatch(metric -> metric.isName(Metric.METRIC_BATTERY_RESERVE) || metric.isName(Metric.METRIC_BATTERY_HEALTH)));
 	}
 }

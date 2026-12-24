@@ -28,6 +28,8 @@ public class Metric implements Serializable {
 	public static final String METRIC_BATTERY_POWER = "battery.power";
 	public static final String METRIC_BATTERY_MAX_TEMPERATURE = "battery.max.temperature";
 	public static final String METRIC_BATTERY_MAX_CELL_TEMPERATURE = "battery.max.cell.temperature";
+	public static final String METRIC_BATTERY_RESERVE = "battery.reserve";
+	public static final String METRIC_BATTERY_HEALTH = "battery.health";
 	public static final String METRIC_GRID_TOTAL = "solar.grid.total";
 
 	public static Metric createPanelMetric(String panelId, float value, int limit) {

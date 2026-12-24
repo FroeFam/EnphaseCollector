@@ -16,7 +16,7 @@ public class EnphaseURLS {
 	public static final String LIVE_STATUS = "/ivp/livedata/status";    // Needs to be turned on to use
 	public static final String DEVICE_STATUS = "/ivp/sc/status";
 	public static final String INVENTORY = "/ivp/ensemble/inventory";
-	public static final String SECCTRL = "/ivp/ensemble/secctrl";
+	public static final String BATTERY_SUMMARY = "/ivp/ensemble/secctrl";    // Reserve, available energy and health of all batteries
 	public static final String BATTERY_POWER = "/ivp/ensemble/power";
 
 	// Needs Installer authentication for < V7

@@ -40,6 +40,7 @@ public class EnvoyService {
 	private System system = null;
 	private List<BatteryDevice> lastBatteries = null;
 	private LocalDateTime lastBatteryReadTime = null;
+	private BatterySummary lastBatterySummary = null;
 
 	public boolean isOk() {
     	return this.readSuccess;
@@ -86,6 +87,7 @@ public class EnvoyService {
 
 		    if (supportBattery) {
 			    getBatteryData(system);     // Battery Charging
+			    getBatterySummary(system);  // Reserve and Health
 		    }
 		    getIndividualPanelData(system); // Panel Level Data
 
@@ -110,6 +112,10 @@ public class EnvoyService {
 			    .orElseGet(() -> LocalDateTime.now().truncatedTo(ChronoUnit.SECONDS));
     }
 
+	public Optional<BatterySummary> getLastBatterySummary() {
+		return Optional.ofNullable(lastBatterySummary);
+	}
+
 	public String getExpiryAsString() {
 		return envoyConnectionProxy.getExpiryAsString();
 	}
@@ -133,6 +139,19 @@ public class EnvoyService {
 			}
 		}
 		system.setBatteries(lastBatteries);
+	}
+
+	private void getBatterySummary(System system) throws URISyntaxException {
+		BatterySummary summary = null;
+		if (system.hasBattery()) {
+			try {
+				summary = envoyConnectionProxy.getSecureTemplate().getForObject(EnphaseURLS.BATTERY_SUMMARY, BatterySummary.class);
+			} catch (RestClientException | IOException e) {
+				log.warn("Failed to read battery summary from {}. Exception was {}", EnphaseURLS.BATTERY_SUMMARY, e.getMessage());
+			}
+		}
+		lastBatterySummary = summary;
+		system.setBatterySummary(summary);
 	}
 
     private void getInventory(System system) throws IOException, URISyntaxException {
