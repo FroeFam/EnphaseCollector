@@ -1,0 +1,18 @@
+{
+  "request": {
+    "method": "GET",
+    "url": "/ivp/ensemble/inventory",
+    "headers": {
+      "Accept": {
+        "contains": "application/json"
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": "[{\"type\":\"ENCHARGE\",\"devices\":[{\"part_num\":\"000-00000-r00\",\"serial_num\":\"300000000001\",\"installed\":1767225600,\"device_status\":[\"envoy.global.ok\",\"prop.done\"],\"last_rpt_date\":1780315200,\"admin_state\":6,\"admin_state_str\":\"ENCHG_STATE_READY\",\"created_date\":1767225600,\"img_load_date\":1767225600,\"img_pnum_running\":\"3.0.0\",\"bmu_fw_version\":\"3.0.0\",\"communicating\":true,\"sleep_enabled\":false,\"percentFull\":60,\"temperature\":21,\"maxCellTemp\":23,\"reported_enc_grid_state\":\"grid-tied\",\"comm_level_sub_ghz\":5,\"comm_level_2_4_ghz\":5,\"led_status\":14,\"dc_switch_off\":false,\"encharge_rev\":2,\"encharge_capacity\":3500,\"phase\":\"ph-a\",\"der_index\":1},{\"part_num\":\"000-00000-r00\",\"serial_num\":\"300000000002\",\"installed\":1767225600,\"device_status\":[\"envoy.global.ok\",\"prop.done\"],\"last_rpt_date\":1780315200,\"admin_state\":6,\"admin_state_str\":\"ENCHG_STATE_READY\",\"created_date\":1767225600,\"img_load_date\":1767225600,\"img_pnum_running\":\"3.0.0\",\"bmu_fw_version\":\"3.0.0\",\"communicating\":true,\"sleep_enabled\":false,\"percentFull\":70,\"temperature\":22,\"maxCellTemp\":24,\"reported_enc_grid_state\":\"grid-tied\",\"comm_level_sub_ghz\":5,\"comm_level_2_4_ghz\":5,\"led_status\":14,\"dc_switch_off\":false,\"encharge_rev\":2,\"encharge_capacity\":3500,\"phase\":\"ph-a\",\"der_index\":1}]},{\"type\":\"ENPOWER\",\"devices\":[{\"part_num\":\"000-00000-r00\",\"serial_num\":\"400000000001\",\"installed\":1767225600,\"device_status\":[\"envoy.global.ok\"],\"last_rpt_date\":1780315200,\"admin_state\":24,\"admin_state_str\":\"ENPWR_STATE_OPER_CLOSED\",\"communicating\":true,\"temperature\":79,\"mains_admin_state\":\"closed\",\"mains_oper_state\":\"closed\",\"Enpwr_grid_mode\":\"multimode-ongrid\",\"Enchg_grid_mode\":\"multimode-ongrid\"}]}]",
+    "headers": {
+      "Content-Type": "application/json"
+    }
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "request": {
+    "method": "GET",
+    "url": "/ivp/ensemble/power",
+    "headers": {
+      "Accept": {
+        "contains": "application/json"
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": "{\"devices:\":[{\"serial_num\":\"300000000001\",\"real_power_mw\":-500000,\"apparent_power_mva\":-500000,\"soc\":60},{\"serial_num\":\"300000000002\",\"real_power_mw\":-500000,\"apparent_power_mva\":-500000,\"soc\":70}]}",
+    "headers": {
+      "Content-Type": "application/json"
+    }
+  }
+}

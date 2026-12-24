@@ -29,6 +29,8 @@ import java.util.Optional;
 @RequiredArgsConstructor
 @Log4j2
 public class EnvoyService {
+	private static final int BATTERY_READING_VALID_MINUTES = 5;
+
 	private final EnvoyConnectionProxy envoyConnectionProxy;
 	private final EnvoyInfo envoyInfo;
 
@@ -36,6 +38,8 @@ public class EnvoyService {
 	private LocalDateTime lastSystemReadTime = null;
 	private boolean readSuccess = true;
 	private System system = null;
+	private List<BatteryDevice> lastBatteries = null;
+	private LocalDateTime lastBatteryReadTime = null;
 
 	public boolean isOk() {
     	return this.readSuccess;
@@ -110,17 +114,25 @@ public class EnvoyService {
 		return envoyConnectionProxy.getExpiryAsString();
 	}
 
-	private void getBatteryData(System system) throws IOException, URISyntaxException {
+	// A failed battery read must not lose the solar data of the same collection
+	private void getBatteryData(System system) throws URISyntaxException {
+		try {
+			ResponseEntity<BatteryPower> batteriesResponse =
+					envoyConnectionProxy.getSecureTemplate().getForEntity(EnphaseURLS.BATTERY_POWER, BatteryPower.class);
 
-		ResponseEntity<BatteryPower> batteriesResponse =
-				envoyConnectionProxy.getSecureTemplate().getForEntity(EnphaseURLS.BATTERY_POWER, BatteryPower.class);
-
-		if (batteriesResponse.getStatusCode().value() == 200) {
-			assert batteriesResponse.getBody() != null;
-			system.setBatteries(batteriesResponse.getBody().getDevices());
-		} else {
-			throw new IOException("Reading Battery Data failed with status " + batteriesResponse.getStatusCode());
+			if (batteriesResponse.getStatusCode().value() != 200 || batteriesResponse.getBody() == null) {
+				throw new IOException("Reading Battery Data failed with status " + batteriesResponse.getStatusCode());
+			}
+			lastBatteries = batteriesResponse.getBody().getDevices();
+			lastBatteryReadTime = LocalDateTime.now();
+		} catch (RestClientException | IOException e) {
+			log.warn("Failed to read battery data from {}. Exception was {}", EnphaseURLS.BATTERY_POWER, e.getMessage());
+			// Missing values are stored as zero, so bridge short failures with the last reading
+			if (lastBatteryReadTime == null || lastBatteryReadTime.isBefore(LocalDateTime.now().minusMinutes(BATTERY_READING_VALID_MINUTES))) {
+				lastBatteries = null;
+			}
 		}
+		system.setBatteries(lastBatteries);
 	}
 
     private void getInventory(System system) throws IOException, URISyntaxException {
